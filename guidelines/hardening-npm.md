@@ -1,6 +1,6 @@
 # NPM Operational Hardening
 
-**Last updated:** 2026-08-06
+**Last updated:** 2026-12-24
 
 **Author:** Joshua Levy (github.com/jlevy) with agent assistance
 
@@ -44,21 +44,21 @@ pnpm config set minimumReleaseAge 20160 --location=user      # pnpm 10.16+; minu
 yarn config set --home npmMinimalAgeGate 20160               # Yarn 4.10+; minutes
 ```
 
-Bun and uv need a file rather than a command, and for a reason in each case:
+Bun uses a config file rather than a CLI command.
+Bun honors a global `$XDG_CONFIG_HOME/.bunfig.toml` (when `XDG_CONFIG_HOME` is an
+absolute path) or `~/.bunfig.toml` (otherwise) for both `bun add` and `bun install`, so
+you can set a workstation floor there; however, setting `XDG_CONFIG_HOME` causes Bun to
+skip `~/.bunfig.toml`, and a project-local `./bunfig.toml` overrides global settings, so
+also commit `./bunfig.toml` per repository for team policy:
 
 ```toml
-# ./bunfig.toml, per project. Bun 1.3+; seconds. See the Bun caveats below: the
-# global ~/.bunfig.toml is silently ignored by `bun add`, so commit this per repo.
+# ~/.bunfig.toml (or $XDG_CONFIG_HOME/.bunfig.toml) and ./bunfig.toml per project.
+# Bun 1.3+; seconds (1209600 = 14 days). Defaults to null (disabled) unless set.
 [install]
 minimumReleaseAge = 1209600
 ```
 
-```sh
-# uv: use the environment variable, not the user config file. A project's
-# pyproject.toml can override user-level uv config, but nothing in a repo can
-# override the env var. See hardening-pypi.md.
-export UV_EXCLUDE_NEWER="14 days"
-```
+For Python (`uv` and `pip`), see [`hardening-pypi.md`](hardening-pypi.md).
 
 Verify each one took effect:
 
@@ -72,14 +72,6 @@ This is enough for a single-developer workstation.
 Everything else on the install side lives behind the
 [Advanced Setup](#advanced-setup-only-if-you-need-it) boundary below; skip straight to
 [Compromise Assessment](#compromise-assessment) if none of its situations is yours.
-
-> **What changed.** Earlier versions of this playbook opened with a shell script that
-> recomputed an absolute `NPM_CONFIG_BEFORE` date at every shell start, with separate
-> BSD and GNU `date` invocations.
-> That existed only because npm had no rolling window.
-> npm 11.10+ has one, so the date arithmetic is no longer necessary on a current npm.
-> The env-var recipe in Advanced Setup is still the right answer for CI and for npm
-> older than 11.10; it is no longer the right *starting point*.
 
 ### Agent Ban List
 
@@ -112,9 +104,9 @@ policy through the environment, and npm older than 11.10 (which lacks `min-relea
 and needs the absolute-date fallback).
 
 The `~/.npm-hardening.sh` env-var recipe below applies to **npm (all versions) and pnpm
-10.x**. **pnpm 11 changed how it reads config** (see the pnpm 11 box after the script);
-if you are on pnpm 11, use the YAML recipe instead, or it will silently ignore these
-`NPM_CONFIG_*` variables.
+10.x**. **pnpm 11 and 12 changed how they read config** (see the pnpm 11 and 12 box
+after the script); if you are on pnpm 11 or 12, use the YAML recipe (or `PNPM_CONFIG_*`
+/ `pnpm_config_*`) instead, or pnpm will silently ignore these `NPM_CONFIG_*` variables.
 
 Create `~/.npm-hardening.sh` with the protection env vars for your tools:
 
@@ -133,44 +125,48 @@ export NPM_CONFIG_MIN_RELEASE_AGE=14
 # unset NPM_HARDENING_BEFORE
 
 # pnpm 10.x native rolling check; 20160 = 14 days in minutes. Requires pnpm 10.16-10.x.
-# (pnpm 11 ignores this name; see the pnpm 11 box below.)
+# (pnpm 11 and 12 ignore this name; see the pnpm 11 and 12 box below.)
 export NPM_CONFIG_MINIMUM_RELEASE_AGE=20160
 
 # Defeat install scripts. Primary exfil vector in worm-class attacks.
 export NPM_CONFIG_IGNORE_SCRIPTS=true
 
 # The two below are pnpm 10.x only. Skip them entirely unless you actually run
-# pnpm 10.x: npm warns and ignores them, and pnpm 11 does not read NPM_CONFIG_* at
-# all (and already defaults strictDepBuilds to true).
+# pnpm 10.x: npm warns and ignores them, and pnpm 11/12 do not read NPM_CONFIG_* at
+# all (and already default strictDepBuilds to true).
 # npm users: use `npm ci` in CI and after lockfile changes; it is npm's non-mutating
 # install mode and the equivalent of pnpm's frozen-lockfile.
 export NPM_CONFIG_FROZEN_LOCKFILE=true
 export NPM_CONFIG_STRICT_DEP_BUILDS=true
 ```
 
-> **pnpm 11 (released 2026-04-28) reads config differently.** Per the
-> [pnpm 11 release notes](https://pnpm.io/blog/releases/11.0), pnpm **no longer reads
-> `npm_config_*` / `NPM_CONFIG_*` environment variables**; the env prefix is now
+> **pnpm 11 (verified on 11.29.1) and pnpm 12 (verified on 12.30.1) read config
+> differently.** pnpm 12 is a full Rust rewrite that preserves pnpm 11’s YAML config
+> format and lockfile.
+> Per the [pnpm 11 release notes](https://pnpm.io/blog/releases/11.0), pnpm **no longer
+> reads `npm_config_*` / `NPM_CONFIG_*` environment variables**; the env prefix is now
 > `pnpm_config_*` / `PNPM_CONFIG_*` (e.g. `PNPM_CONFIG_MINIMUM_RELEASE_AGE`), and
 > `.npmrc` is auth/registry only.
-> Put the policy in `pnpm-workspace.yaml` (project) or `~/.config/pnpm/config.yaml`
-> (global) so it cannot be silently dropped:
+> When both casings are present in the environment for the same setting, whichever
+> appears later in the environment wins; env vars override config files and CLI flags
+> override env vars. Put the policy in `pnpm-workspace.yaml` (project) or
+> `~/.config/pnpm/config.yaml` (global) so it cannot be silently dropped:
 > 
 > ```yaml
 > # pnpm-workspace.yaml (or ~/.config/pnpm/config.yaml)
-> minimumReleaseAge: 20160        # 14 days in minutes (default in v11 is 1440 = 1 day)
+> minimumReleaseAge: 20160        # 14 days in minutes (default in v11/v12 is 1440 = 1 day)
 > minimumReleaseAgeExclude: []    # add per-package exceptions here (documented only)
 > ignoreScripts: true             # block lifecycle scripts by default
-> strictDepBuilds: true           # default true in v11; fail on unreviewed build scripts
+> strictDepBuilds: true           # default true in v11/v12; fail on unreviewed build scripts
 > allowBuilds:                    # map: only these packages may run build scripts
 >   esbuild: true
 > ```
 > 
 > Run `pnpm install --frozen-lockfile` in CI for the lockfile guarantee.
-> The `PNPM_CONFIG_*` env prefix works for processes that do not read the YAML, but the
-> YAML is the durable, reviewable source of truth.
+> The `PNPM_CONFIG_*` / `pnpm_config_*` env prefix works for processes that do not read
+> the YAML, but the YAML is the durable, reviewable source of truth.
 
-> **npm 12 (released 2026-07-08) blocks dependency lifecycle scripts by default.** This
+> **npm 12 (verified on 12.2.3) blocks dependency lifecycle scripts by default.** This
 > is the control `NPM_CONFIG_IGNORE_SCRIPTS=true` was standing in for, now shipped as
 > the registry client’s default.
 > `preinstall`, `install`, `postinstall`, `prepare`, and implicit `node-gyp` builds do
@@ -180,18 +176,24 @@ export NPM_CONFIG_STRICT_DEP_BUILDS=true
 > older npm on other machines, and it is what your CI runner and your agent’s subprocess
 > inherit.
 > 
-> Three npm 12 changes alter the recipes in this guide:
+> Four npm 12 controls alter the recipes in this guide:
 > 
-> - **Approvals are per-package and pinned.** `npm install-scripts ls` shows what is
->   waiting, `npm install-scripts approve <pkg>` records `pkg@1.2.3` in `package.json`’s
->   `allowScripts` field (narrowed to the version you reviewed), and `npm rebuild` then
->   runs them. `npm install-scripts prune` clears stale entries.
->   Review the diff of `allowScripts` like you would a lockfile diff, because an
->   approval is a standing grant of code execution.
-> - **Git and remote-URL dependencies are blocked.** `allow-git` and `allow-remote` now
->   default to `none`; `npm install <tarball-url>` and `npm install git+https://...`
->   fail until you pass `--allow-remote` or `--allow-git`. Step 4’s surgical install
->   needs those flags on npm 12.
+> - **Approvals are per-package and version-pinned.** Use `npm approve-scripts` (or
+>   `npm install-scripts` subcommands) to audit and approve pending lifecycle scripts:
+>   `npm approve-scripts --allow-scripts-pending` lists what is waiting,
+>   `npm approve-scripts <pkg>` records `"pkg@1.2.3": true` in `package.json`’s
+>   `allowScripts` field (narrowed to the exact version you reviewed), and `npm rebuild`
+>   then runs them. Review the diff of `allowScripts` like you would a lockfile diff,
+>   because an approval is a standing grant of code execution.
+> - **Enforce hard failures in CI with `strict-allow-scripts`.** Locally, npm 12
+>   soft-skips unapproved scripts with a warning; in CI, pass `--strict-allow-scripts`
+>   (or set `strict-allow-scripts=true` in `.npmrc` /
+>   `NPM_CONFIG_STRICT_ALLOW_SCRIPTS=true`) so any unapproved dependency script fails
+>   the build immediately.
+> - **Git and remote-URL dependencies are blocked by default.** `allow-git` and
+>   `allow-remote` default to `"none"`; `npm install <tarball-url>` and
+>   `npm install git+https://...` fail until you pass `--allow-remote` or `--allow-git`.
+>   Step 4’s surgical install needs those flags on npm 12.
 > - **Unknown config handling tightened.** Unknown *command-line flags* always error.
 >   Unknown `.npmrc` keys are still warnings unless `strict-npmrc=true`, which makes
 >   them hard errors. Keep the pnpm-only names (`NPM_CONFIG_FROZEN_LOCKFILE`,
@@ -204,11 +206,19 @@ export NPM_CONFIG_STRICT_DEP_BUILDS=true
 > have one. `--dangerously-allow-all-scripts` exists and is named accurately; do not use
 > it in CI.
 
-> **Yarn and Bun gate by default; set the value anyway.** Yarn 4.10+ ships
-> `npmMinimalAgeGate: "1w"` and Bun 1.3+ ships `minimumReleaseAge = 259200` (3 days), so
-> both already refuse brand-new versions out of the box.
-> Raise them to the 14-day policy and commit the file, so the window is a reviewed
-> decision rather than whatever the installed tool version happens to default to:
+> **Set Yarn and Bun’s release-age gates explicitly—do not rely on defaults.**
+> 
+> - **Bun `minimumReleaseAge` defaults to `null` (disabled / off by default),** not 3
+>   days. Bun’s own documentation previously used a 3-day (`259200`) example that looked
+>   like a default and caused confusion upstream; without an explicit setting, Bun
+>   installs brand-new releases immediately.
+> - **Yarn `npmMinimalAgeGate` defaults to `0` (disabled) on Yarn 4.10–4.14 and `1d` (1
+>   day) from Yarn 4.15+**
+>   ([`yarnpkg/berry#7135`](https://github.com/yarnpkg/berry/pull/7135)), not 1 week.
+>   Yarn 4.17+ also supports per-scope `npmMinimalAgeGate` settings.
+> 
+> Set both to the 14-day policy and commit the project config file so the window is a
+> reviewed decision rather than whatever the installed tool version defaults to:
 > 
 > ```yaml
 > # .yarnrc.yml (Yarn 4.10+). Minutes; 20160 = 14 days.
@@ -223,12 +233,15 @@ export NPM_CONFIG_STRICT_DEP_BUILDS=true
 > minimumReleaseAgeExcludes = []
 > ```
 > 
-> **Two Bun gaps to know about, both open as of 2026-08-04:**
+> **Bun config and CLI caveats to know about:**
 > 
-> - **The global `~/.bunfig.toml` gate is silently ignored by `bun add`;** only the
->   project-local `./bunfig.toml` is honored.
->   Commit the file per repository rather than relying on a machine-wide setting, or you
->   will believe you are gated and not be.
+> - **Global config path and project override:** Bun *does* honor global
+>   `$XDG_CONFIG_HOME/.bunfig.toml` (when `XDG_CONFIG_HOME` is set to an absolute path)
+>   or `~/.bunfig.toml` (otherwise) for `bun add` and `bun install`. Two traps remain:
+>   if `XDG_CONFIG_HOME` is set, Bun skips `~/.bunfig.toml`; and any project-local
+>   `./bunfig.toml` overrides global settings.
+>   Set the global file as a workstation floor and still commit `./bunfig.toml` per
+>   repository for team policy.
 > - **`bunx` accepts `--minimum-release-age` and does nothing with it**
 >   ([oven-sh/bun#30748](https://github.com/oven-sh/bun/issues/30748)). The flag is a
 >   no-op: a 100-year window still installs the newest version.
@@ -241,7 +254,7 @@ export NPM_CONFIG_STRICT_DEP_BUILDS=true
 > behaves that way, which is why lockfile review stays on the list: a gate protects the
 > moment a dependency is added or moved, not a lockfile that already captured something.
 
-### Step 2: Source From Shell Init
+### Step 2: Source from Shell Init
 
 Pick the line for every shell you use.
 Detail on each in
@@ -254,10 +267,14 @@ Detail on each in
   `~/.bash_profile` or `~/.profile`.
 - **fish**: add to `~/.config/fish/conf.d/npm-hardening.fish`:
   ```fish
-  # npm / pnpm 10.x; pnpm 11 users: use the YAML recipe in Step 1 instead.
-  set -gx NPM_CONFIG_BEFORE (date -u -v-14d '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null; or date -u -d '14 days ago' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)
-  set -gx NPM_CONFIG_MINIMUM_RELEASE_AGE 20160
+  # npm 11.10+ (rolling window in days). For npm < 11.10, comment this out and
+  # uncomment the NPM_CONFIG_BEFORE fallback below.
+  set -gx NPM_CONFIG_MIN_RELEASE_AGE 14
+  # set -gx NPM_CONFIG_BEFORE (date -u -v-14d '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null; or date -u -d '14 days ago' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)
   set -gx NPM_CONFIG_IGNORE_SCRIPTS true
+
+  # pnpm 10.x only; pnpm 11/12 users: use pnpm-workspace.yaml or PNPM_CONFIG_* instead.
+  set -gx NPM_CONFIG_MINIMUM_RELEASE_AGE 20160
   set -gx NPM_CONFIG_FROZEN_LOCKFILE true
   set -gx NPM_CONFIG_STRICT_DEP_BUILDS true
   ```
@@ -274,22 +291,21 @@ Detail on each in
 env | grep -E '^NPM_CONFIG_(BEFORE|MIN_RELEASE_AGE|MINIMUM_RELEASE_AGE|IGNORE_SCRIPTS|FROZEN_LOCKFILE|STRICT_DEP_BUILDS)='
 
 # Tool view: npm and pnpm 10.x report what they actually honor (cross-check with shell).
-pnpm config get before                # ISO date ~14 days ago
-pnpm config get minimum-release-age   # 20160
+npm config get min-release-age        # 14 (npm 11.10+; or `npm config get before` on older npm)
+npm config get ignore-scripts         # true
+pnpm config get minimum-release-age   # 20160 (pnpm 10.x)
 pnpm config get ignore-scripts        # true
 pnpm config get frozen-lockfile       # true
-npm config get before                 # date ~14 days ago
-npm config get ignore-scripts         # true
 ```
 
-`npm` warns “Unknown env config ‘frozen-lockfile’ / 'minimum-release-age'”. Those are
+`npm` warns “Unknown env config ‘frozen-lockfile’ / ‘minimum-release-age’”. Those are
 pnpm-only features; npm still functions correctly.
 
-**pnpm 11 verification** (the `NPM_CONFIG_*` view above does not apply; confirm the YAML
-is actually honored):
+**pnpm 11 and 12 verification** (the `NPM_CONFIG_*` view above does not apply; confirm
+the YAML or `PNPM_CONFIG_*` is actually honored):
 
 ```sh
-pnpm --version                     # 11.x
+pnpm --version                     # 11.x or 12.x
 pnpm config get minimumReleaseAge  # 20160 (not 1440)
 pnpm config get strictDepBuilds    # true
 pnpm config get ignoreScripts      # true
@@ -312,23 +328,23 @@ processes (see the research doc).
 | npm (any) | `NPM_CONFIG_BEFORE` | absolute ISO 8601 date |
 | npm 11.10+ | `NPM_CONFIG_MIN_RELEASE_AGE` | days (integer) |
 | pnpm 10.16-10.x | `NPM_CONFIG_MINIMUM_RELEASE_AGE` | minutes (integer) |
-| pnpm 11+ | `minimumReleaseAge` in `pnpm-workspace.yaml` (env: `PNPM_CONFIG_MINIMUM_RELEASE_AGE`) | minutes (integer) |
+| pnpm 11+ / 12+ | `minimumReleaseAge` in `pnpm-workspace.yaml` (env: `PNPM_CONFIG_MINIMUM_RELEASE_AGE` / `pnpm_config_minimum_release_age`) | minutes (integer) |
 
 Script-execution policy differs the same way:
 
 | Tool | Setting | Default |
 | --- | --- | --- |
 | npm 11 and earlier | `ignore-scripts` | scripts run |
-| npm 12+ | `allowScripts` in `package.json`, managed with `npm install-scripts` | scripts blocked |
+| npm 12+ | `allowScripts` in `package.json` (managed with `npm approve-scripts` / `npm install-scripts`), plus `strict-allow-scripts` for CI | scripts blocked (soft-skip locally; fail with `strict-allow-scripts`) |
 | pnpm 10.16-10.x | `onlyBuiltDependencies` / `neverBuiltDependencies` | scripts run |
-| pnpm 11+ | `allowBuilds` map plus `strictDepBuilds` | `strictDepBuilds: true` |
+| pnpm 11+ / 12+ | `allowBuilds` map plus `strictDepBuilds` | `strictDepBuilds: true` |
 
 Do not set both `NPM_CONFIG_BEFORE` and `NPM_CONFIG_MIN_RELEASE_AGE` for npm; pick one
 based on your npm version.
 For **pnpm 10.x**, `NPM_CONFIG_MINIMUM_RELEASE_AGE` (note the spelling: `MINIMUM`, not
 `MIN`) is safe to set alongside `BEFORE`; pnpm enforces the stricter of the two.
-For **pnpm 11**, none of the `NPM_CONFIG_*` names are read at all; use the YAML config
-(or the `PNPM_CONFIG_*` env prefix) from the Step 1 pnpm 11 box.
+For **pnpm 11 and 12**, none of the `NPM_CONFIG_*` names are read at all; use the YAML
+config (or the `PNPM_CONFIG_*` / `pnpm_config_*` env prefix) from the Step 1 box.
 
 ### Step 4: When You Intentionally Need a Fresh Package
 
@@ -442,7 +458,7 @@ in the [exception process](../README.md#the-exception-process):
 The env vars in Step 1 enforce the 14-day default; everything in Step 5 helps you hold
 the line at upgrade time.
 
-### Step 5: Enforce the 14-Day Cool-Off At Upgrade Time
+### Step 5: Enforce the 14-Day Cool-Off at Upgrade Time
 
 `NPM_CONFIG_MINIMUM_RELEASE_AGE` gates resolution; `npm-check-updates --cooldown` gates
 the upgrade decision itself.
@@ -463,21 +479,35 @@ npm view <pkg> time            # all publish times
 npm view <pkg> time.<version>  # one version; if < 14 days ago, wait
 ```
 
-Optional pre-push guard that fails if any direct dependency is younger than 14 days:
+Optional pre-push guard that checks **resolved** versions from the lockfile or installed
+tree (`npm ls`) rather than raw semver ranges in `package.json` (ranges like `^1.2.3`
+check only the range floor, not the actual installed version):
 
 ```sh
 #!/usr/bin/env bash
 # scripts/check-package-age.sh—wire into a pre-push hook (lefthook/husky).
+# Reads resolved direct-dependency versions from `npm ls` (requires node_modules;
+# for pnpm, substitute `pnpm list --depth=0 --json` or parse pnpm-lock.yaml).
+set -euo pipefail
 COOLDOWN_DAYS=14
 now=$(date -u +%s)
 fail=0
-node -e 'const p=require("./package.json");for(const[n,v]of Object.entries({...p.dependencies,...p.devDependencies}))console.log(n,String(v).replace(/^[^0-9]*/,""))' \
-| while read -r name version; do
-    published=$(npm view "$name@$version" time."$version" 2>/dev/null) || continue
-    [ -z "$published" ] && continue
-    age=$(( (now - $(date -u -d "$published" +%s 2>/dev/null || date -u -jf '%Y-%m-%dT%H:%M:%S' "${published%.*}" +%s)) / 86400 ))
-    if [ "$age" -lt "$COOLDOWN_DAYS" ]; then echo "✗ $name@$version is only ${age}d old (< $COOLDOWN_DAYS)"; fail=1; fi
-  done
+while read -r name version; do
+  published=$(npm view "$name@$version" "time.$version" 2>/dev/null) || continue
+  [ -z "$published" ] && continue
+  pub_ts=$(date -u -d "$published" +%s 2>/dev/null \
+    || date -u -jf '%Y-%m-%dT%H:%M:%S' "${published%.*}" +%s)
+  age=$(( (now - pub_ts) / 86400 ))
+  if [ "$age" -lt "$COOLDOWN_DAYS" ]; then
+    echo "✗ $name@$version is only ${age}d old (< $COOLDOWN_DAYS)"
+    fail=1
+  fi
+done < <(npm ls --all --depth=0 --json 2>/dev/null | node -e '
+  const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  for (const [n, info] of Object.entries(d.dependencies || {})) {
+    if (info && info.version) console.log(n, info.version);
+  }
+')
 exit $fail
 ```
 
@@ -513,14 +543,21 @@ uv run scripts/audit_npm.py --packages chalk@5.6.1 debug@4.4.2
 See [scripts/README.md](../scripts/README.md) for full usage, exit codes, and the
 rationale for using a Python-stdlib script rather than a Node-based one.
 
-### Step 2: Grep For Known IOCs From the Most Recent Named Attacks
+### Step 2: Grep for Known IOCs from the Most Recent Named Attacks
 
-The most relevant attacks as of 2026-08-04. Full cross-ecosystem list is in
-[`compromised-packages.md`](../compromised-packages.md); this is the npm quick-grep
-extract:
+The most relevant active npm attacks as of 2026-12-24 (older aged-out incidents such as
+Nx, qix, and Shai-Hulud 1.0/2.0 are covered by `osv-scanner` and listed under Historical
+Incidents in [`compromised-packages.md`](../compromised-packages.md)). Full
+cross-ecosystem list is in [`compromised-packages.md`](../compromised-packages.md); this
+is the npm quick-grep extract:
 
 | Date | Name | Quick IOC Pattern |
 | --- | --- | --- |
+| 2026-11 | PolinRider | Multi-ecosystem DPRK-linked campaign (npm and Go); compromised maintainer repos with anti-dated commits, runtime loaders hidden in code/assets, blockchain C2; see [`compromised-packages.md`](../compromised-packages.md) and OSV |
+| 2026-11 | `@wppconnect-team/wppconnect` | `@wppconnect-team/wppconnect@2.4.1`, `@wppconnect/server@2.10.82` (`MAL-2026-20044`, `MAL-2026-20043`). Fires on import/startup via legitimate GitHub Actions trusted publishing; exfils `.env` and WhatsApp session tokens |
+| 2026-10-08 | `tensorlake` | `tensorlake@0.5.144` (Shai-Hulud / ChainDrop lineage). `preinstall` Bun loader; installs `gh-token-monitor` dead-man’s switch that executes `rm -rf ~/` on token revocation—**remove watcher before revoking tokens** |
+| 2026-10 | `@subql/common` | `@subql/common@5.8.3`. Compromised GitHub Actions OIDC trusted-publishing workflow; install- and import-time infostealer and reverse shell resolved automatically via downstream `~`/`^` ranges |
+| 2026-09 | `indexed-btree` | `indexed-btree` (all malicious versions; impersonated `sorted-btree`, ~2M weekly downloads). No install scripts—payload runs inside `BTree.prototype.set()` with Ethereum Sepolia EtherHiding C2 |
 | 2026-08-04 | keyv / cacheable worm | `keyv@6.0.0`, `cacheable@2.5.1`, `cacheable-request@13.0.20`, `flat-cache@6.1.24`, `file-entry-cache@11.1.7`, `cache-manager@7.2.10`, `@cacheable/net@2.1.1`, `@thiennq/docs-viewer@1.6.2`. On-disk: `setup.mjs`, `Math_Symbol.js`, `math_init.js`, `bun-dl-*`. **Check for the `gh-token-monitor` watcher and remove it before revoking anything** (see Step 3) |
 | 2026-06-03 | IronWorm | `weavedb-sdk`, `weavedb-lite`, `arnext`, `roidjs`, `zkjson`, `wao` and others from the `asteroiddao` account; on-disk `tools/setup` (~976 KB Rust ELF), `.github/scripts/precheck`, `q2.bpf.c` |
 | 2026-06-01..04 | Miasma | `@redhat-cloud-services/frontend-components@7.7.2`/`7.7.3`/`7.7.5`, `@redhat-cloud-services/rbac-client@9.0.3`/`9.0.4`/`9.0.6`, `@redhat-cloud-services/insights-client@4.0.4`/`4.0.5`/`4.0.7`. Wave 2 hid execution in `binding.gyp` rather than a lifecycle script, so grep build files too |
@@ -528,24 +565,28 @@ extract:
 | 2026-05-19 | @antv (Mini Shai-Hulud) | `@antv/g@6.4.1`, `@antv/g@6.5.1`, `echarts-for-react@3.1.7`, `size-sensor@1.0.4`; full list via GitHub Advisory DB `type:malware` for the `atool` scope (e.g. `GHSA-6fr3-r6r6-h4h9`). Note: forged “verified” provenance, badge is not proof |
 | 2026-05-18 | Megalodon / Tiledesk | `@tiledesk/tiledesk-server@2.18.6`, `2.18.7`, `2.18.9`, `2.18.10`, `2.18.11`, `2.18.12` (clean `2.18.5`); see [GHSA-5vfv-hpg7-77hj](https://github.com/advisories/GHSA-5vfv-hpg7-77hj) |
 | 2026-05-14 | node-ipc | `node-ipc@9.1.6`, `node-ipc@9.2.3`, `node-ipc@12.0.1`. Fires at `require()`, not via install script, so `ignore-scripts` does not block it |
-| 2026-05-11 | TanStack | `@tanstack/*` packages published 19:20-19:26 UTC; canonical list at [TanStack postmortem](https://tanstack.com/blog/npm-supply-chain-compromise-postmortem) |
+| 2026-05-11 | TanStack | `@tanstack/*` packages published 19:20-19:26 UTC; full list at [TanStack postmortem](https://tanstack.com/blog/npm-supply-chain-compromise-postmortem) |
 | 2026-04-30 | Intercom and lightning | `intercom-client@7.0.4`, `intercom-client@7.0.5`, `lightning@2.6.2`, `lightning@2.6.3` |
 | 2026-04-29 | SAP / `@cap-js/*` | `mbt@1.2.48`, `@cap-js/db-service@2.10.1`, `@cap-js/postgres@2.2.2`, `@cap-js/sqlite@2.2.2` |
 | 2026-03-31 | Axios | `axios@1.14.1`, `axios@0.30.4` |
-| 2025-11-24 | Shai-Hulud 2.0 | 796 packages; full IOC JSON at `https://blog.ehsan.it/shai-hulud-v2-ioc.json` |
-| 2025-09-15 | Shai-Hulud 1.0 | `@ctrl/tinycolor@4.1.1/4.1.2`, `ngx-bootstrap`, `angulartics2`, many `@ctrl/*` |
-| 2025-09-08 | qix maintainer phish | `chalk@5.6.1`, `debug@4.4.2`, `ansi-styles@6.2.2`, `supports-color@10.2.1`, plus 15 others |
 
-Quick grep template for a single IOC:
+Prefer `osv-scanner` (Step 1) or `uv run scripts/audit_npm.py --packages <pkg@ver>` over
+ad-hoc lockfile grepping.
+Lockfile formats vary across versions—in particular, pnpm v9+ (`lockfileVersion: '9.0'`)
+uses unquoted `pkg@ver:` keys under `packages:` and peer-suffixed keys under
+`snapshots:`, so a regex built for older pnpm lockfiles can miss scoped or unquoted
+entries. For a quick spot-check when `osv-scanner` is unavailable:
 
 ```sh
 #!/usr/bin/env bash
 # Usage: scan-iocs.sh /path/to/lockfile  ioc1@ver  ioc2@ver ...
+# Prefer `osv-scanner` or `uv run scripts/audit_npm.py`; pnpm v9+ lockfiles use
+# unquoted and peer-suffixed keys that simple regexes can miss.
 LOCK="$1"; shift
 for ioc in "$@"; do
   pkg="${ioc%@*}"; ver="${ioc##*@}"
   case "$LOCK" in
-    *pnpm-lock.yaml)    grep -qE "['/]${pkg}@${ver}[:'(]" "$LOCK" && echo "HIT: $ioc" ;;
+    *pnpm-lock.yaml)    grep -qE "(^|[[:space:]'/])${pkg}@${ver}[:'(/]" "$LOCK" && echo "HIT: $ioc" ;;
     *package-lock.json) grep -B1 "\"version\": \"${ver}\"" "$LOCK" | grep -q "\"node_modules/${pkg}\"" && echo "HIT: $ioc" ;;
     *yarn.lock)         grep -qE "^\"?${pkg}@${ver}\"?:" "$LOCK" && echo "HIT: $ioc" ;;
   esac
@@ -556,9 +597,12 @@ done
 
 > [!WARNING]
 > **Check for a revocation watcher before you rotate anything.** The 2026-08-04 keyv
-> worm installs a dead-man’s switch that polls GitHub every 60 seconds and, on an HTTP
-> 4xx indicating the stolen token was revoked, runs `eval` on a handler string supplied
-> by the operator. For that payload the usual “rotate immediately” reflex is the trigger.
+> worm installed a dead-man’s switch that polls GitHub every 60 seconds and, on an HTTP
+> 4xx indicating the stolen token was revoked, runs `eval` on an operator-supplied
+> handler; the 2026-10-08 `tensorlake@0.5.144` payload proved this threat in the wild by
+> executing `rm -rf ~/` on macOS/Linux (and wiping the user profile on Windows) when the
+> token stopped working.
+> For that payload class, the usual “rotate immediately” reflex is the trigger.
 > Run the check in Step 3 below first; it is cheap and harmless when nothing is there.
 
 Follow the eight steps in order.
@@ -621,7 +665,7 @@ consistent regardless of which registry was hit.
    tool. Exit 3 means `[MALICIOUS]` still present; treat 0 as the only acceptable
    post-clean state.
 
-8. **Open a `supply-chain-audit-log.md` entry** using the template (see “Keeping A
+8. **Open a `supply-chain-audit-log.md` entry** using the template (see “Keeping a
    Supply Chain Audit Log” below and
    [`../supply-chain-audit-log-template.md`](../supply-chain-audit-log-template.md)).
    Record raw findings, analysis, every action with timestamps, and any pending
@@ -635,7 +679,7 @@ checked, what was found, how each finding was analysed, and what action was take
 It also prevents an agent in a fresh session from re-deriving the same conclusions from
 scratch.
 
-### Where To Put It
+### Where to Put It
 
 Maintain a file named `supply-chain-audit-log.md` in one of two locations:
 
@@ -650,7 +694,7 @@ repo’s root because real audit logs typically contain machine-specific paths, 
 versions tied to a single developer’s tooling, and similar details that should not be
 redistributed.
 
-### What To Record
+### What to Record
 
 Every audit run gets an entry.
 Use the headings below, in order.
@@ -672,7 +716,7 @@ consistent across entries.
 ### Raw Findings
 (Numbers and identifying details, before analysis)
 
-### Analysis And Verdict
+### Analysis and Verdict
 (One subsection per finding that needed thought; clear final call)
 
 ### Actions Taken
@@ -685,21 +729,21 @@ consistent across entries.
 (One paragraph summarising the audit outcome)
 ```
 
-### Rules For Agents Updating the Log
+### Rules for Agents Updating the Log
 
 1. **Append, do not rewrite.** New entries go at the top (reverse chronological).
    Earlier entries stay intact as historical record.
 2. **Quote raw outputs.** Include exact command output snippets, not paraphrased
    summaries. Numbers must match the script output exactly.
 3. **Document false positives explicitly.** When a hit turns out to be a false positive
-   after analysis, the analysis path goes in `### Analysis And Verdict`. Do not silently
+   after analysis, the analysis path goes in `### Analysis and Verdict`. Do not silently
    drop the finding from `### Raw Findings`.
 4. **Record every action with a timestamp.** Patches to scripts, version bumps,
    credential rotations—all in `### Actions Taken` with the time and outcome.
 5. **Move incomplete items to `### Pending Actions`.** Empty `Pending Actions` is fine
    and explicit; missing section is not.
 
-### When To Open a New Entry
+### When to Open a New Entry
 
 - After every `audit_npm.py` run, or any `osv-scanner` run that surfaces hits.
 - After installing or upgrading a globally-scoped npm tool (`npm install -g`,
@@ -716,26 +760,28 @@ Inject the variables explicitly.
 
 ### GitHub Actions
 
-The `NPM_CONFIG_*` env block below targets **npm and pnpm 10.x**. For **pnpm 11**,
-commit the policy in `pnpm-workspace.yaml` (Step 1 box) and pass `--frozen-lockfile`;
-pnpm 11 ignores `NPM_CONFIG_*`, so set `PNPM_CONFIG_*` names instead if you must use env
-vars in CI.
+The `NPM_CONFIG_*` env block below targets **npm (11.10+ / 12+) and pnpm 10.x**. For
+**pnpm 11 and 12**, commit the policy in `pnpm-workspace.yaml` (Step 1 box) and pass
+`--frozen-lockfile`; pnpm 11 and 12 ignore `NPM_CONFIG_*`, so set `PNPM_CONFIG_*` names
+instead if you must use env vars in CI.
 
 ```yaml
 env:
+  NPM_CONFIG_MIN_RELEASE_AGE: "14"          # npm 11.10+; for npm < 11.10 compute NPM_CONFIG_BEFORE instead
   NPM_CONFIG_IGNORE_SCRIPTS: "true"
-  NPM_CONFIG_FROZEN_LOCKFILE: "true"
-  NPM_CONFIG_MINIMUM_RELEASE_AGE: "20160"   # pnpm 10.x; pnpm 11 uses pnpm-workspace.yaml
-  NPM_CONFIG_STRICT_DEP_BUILDS: "true"      # pnpm 10.x; pnpm 11 reads it from YAML
-  OSV_SCANNER_VERSION: "v2.0.2"
+  NPM_CONFIG_STRICT_ALLOW_SCRIPTS: "true"   # npm 12+; fail on unapproved scripts
+  NPM_CONFIG_FROZEN_LOCKFILE: "true"        # pnpm 10.x; pnpm 11/12 use --frozen-lockfile
+  NPM_CONFIG_MINIMUM_RELEASE_AGE: "20160"   # pnpm 10.x; pnpm 11/12 use pnpm-workspace.yaml
+  NPM_CONFIG_STRICT_DEP_BUILDS: "true"      # pnpm 10.x; pnpm 11/12 read it from YAML
+  # v2.7.1 released 2026-11-09 (>14 days old); v2.8.1 (2026-12-22) is inside the
+  # 14-day cool-off window as of 2026-12-24.
+  OSV_SCANNER_VERSION: "v2.7.1"
 jobs:
   install:
     runs-on: ubuntu-latest
     steps:
-      - name: Compute rolling quarantine
-        run: echo "NPM_CONFIG_BEFORE=$(date -u -d '14 days ago' '+%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
-      - run: pnpm install --frozen-lockfile   # npm equivalent: `npm ci`
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: pnpm install --frozen-lockfile   # npm equivalent: `npm ci --strict-allow-scripts`
       - name: Install pinned osv-scanner
         run: |
           curl -fsSL -o /tmp/osv-scanner \
@@ -752,7 +798,7 @@ Other CI: see
 [research-npm-supply-chain-hardening.md](../research/research-npm-supply-chain-hardening.md#setup-ci-runners)
 for GitLab, CircleCI, Buildkite, Jenkins.
 
-## Subscribe-And-Watch Feeds
+## Subscribe-and-Watch Feeds
 
 For early warning of new named attacks:
 

@@ -1,6 +1,6 @@
 # CI/CD and Publish-Pipeline Hardening
 
-**Last updated:** 2026-08-06
+**Last updated:** 2026-12-24
 
 **Author:** Joshua Levy (github.com/jlevy) with agent assistance
 
@@ -78,7 +78,7 @@ It is the single most exploited GitHub Actions primitive.
 Reference:
 [GitHub Security Lab, Preventing pwn requests](https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/).
 
-## Control 2: Make the Actions Cache Read-Only On PRs
+## Control 2: Make the Actions Cache Read-Only on PRs
 
 The TanStack compromise poisoned the shared Actions cache from a `pull_request_target`
 run, then a later release workflow on `main` restored the poisoned entry.
@@ -100,7 +100,7 @@ block does **not** prevent them.
 Reference:
 [SafeDep, TanStack cache-poisoning postmortem](https://safedep.io/tanstack-github-actions-cache-poisoning/).
 
-## Control 3: Set `permissions:` To Read-Only By Default
+## Control 3: Set `permissions:` to Read-Only by Default
 
 ```yaml
 # Top of every workflow file
@@ -110,13 +110,13 @@ permissions:
 
 Grant write scopes (`contents: write`, `id-token: write`, `packages: write`) only on the
 specific job that needs them.
-Enforce the default org-wide at **Organization Settings -> Actions -> General ->
-Workflow permissions -> “Read repository contents and packages permissions”**.
+Enforce the default org-wide at **Organization Settings → Actions → General → Workflow
+permissions → “Read repository contents and packages permissions”**.
 
 Reference:
 [GitHub docs, Controlling permissions for GITHUB_TOKEN](https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/controlling-permissions-for-github_token).
 
-## Control 4: Pin Actions To a Commit SHA, Not a Tag
+## Control 4: Pin Actions to a Commit SHA, Not a Tag
 
 Tags are mutable. The `tj-actions/changed-files` (2025) and `trivy-action` (2026)
 compromises moved a tag to point at malicious code; everyone tracking the tag pulled it
@@ -125,11 +125,20 @@ incidents in the table.
 
 ```yaml
 # Pin the full 40-character commit SHA; keep the human-readable version in a comment.
-- uses: actions/checkout@<full-40-char-commit-sha>  # v4.2.2
+- uses: actions/checkout@<full-40-char-commit-sha>  # v7.0.1
 ```
 
 Let Dependabot or Renovate propose SHA bumps so updates are reviewable diffs.
 Apply this to transitive actions (actions called by your actions) too.
+
+- **GitHub Actions Workflow Lockfiles (`actions.lock`).** Use `gh-actions-lock`
+  (`gh actions-lock`) to maintain `.github/workflows/actions.lock`, which pins both
+  direct and transitive action commit SHAs while keeping readable tags in workflow YAML
+  (enforce org-wide with the “Require lockfile” policy; job-level reusable workflows
+  `jobs.<id>.uses` still require explicit SHA pins).
+- **GitHub Immutable Releases.** Enable Immutable Releases on repositories that ship
+  release assets or tags so published release artifacts and tags cannot be silently
+  rewritten after the fact.
 
 ## Control 5: Harden the Runner (Egress Block and No Privilege Escalation)
 
@@ -181,8 +190,21 @@ Remove the standing token.
     - run: npm publish --provenance --access public
   ```
 
-- **Gate the publish behind a GitHub Environment with required reviewers** and “Prevent
-  self-reviews” enabled, so even an OIDC-authenticated run waits for human approval.
+- **Gate the publish behind a GitHub Environment with deployment branch rules and
+  required reviewers** (with “Prevent self-reviews” enabled).
+  Branch restrictions matter as much as reviewers: in the December 2026 Redis CI
+  compromise, stolen engineer tokens pushed workflows that reached an unprotected
+  `Build` environment and exposed the `packages.redis.io` GPG signing key; the October
+  2026 LiteLLM #2 (`litellm@1.107.0`) and December 2026 `pymilvus` (`pymilvus@3.0.6`,
+  compromised release/merge bot) incidents likewise published malicious packages from
+  legitimate pipelines lacking human release gates.
+
+- **Tighten OIDC trigger restrictions.** Restrict Trusted Publishing configs to
+  protected release workflows and branches.
+  npm (October 2026) now blocks `issue_comment` triggers for OIDC Trusted Publishing,
+  and crates.io added a **“Trusted Publishing Only”** mode that blocks static API tokens
+  as well as `pull_request_target` and `workflow_run` triggers—turn it on for every
+  published crate.
 
 - **If you must keep a token, make it granular:** scope it to a single package, set an
   expiry, and keep `bypass-2fa: false`. npm has closed off the alternatives, so treat
@@ -211,7 +233,7 @@ References: [npm Trusted publishers](https://docs.npmjs.com/trusted-publishers/)
 [GitHub changelog, classic token creation disabled](https://github.blog/changelog/2025-11-05-npm-security-update-classic-token-creation-disabled-and-granular-token-changes/);
 [GitHub changelog, classic tokens revoked and session-based auth](https://github.blog/changelog/2025-12-09-npm-classic-tokens-revoked-session-based-auth-and-cli-token-management-now-available/).
 
-## Control 7: Treat Provenance As a Signal, Not Proof
+## Control 7: Treat Provenance as a Signal, Not Proof
 
 The 2026-05-19 @antv worm was the first to forge valid Sigstore / SLSA provenance: it
 called Fulcio and Rekor at runtime, so infected packages displayed a green “verified”
@@ -232,15 +254,16 @@ The common thread is that none of these forged a signature.
 They obtained a legitimate one, which is why signature verification cannot detect them
 and why transparency-log monitoring of your *own* identities is the control that does.
 
-- **Verify provenance, but do not stop there.** `npm audit signatures` (npm >= 9.5.0)
-  checks registry signatures and attestations.
-  It is a post-install check, not an install-time gate, so run it in CI after `npm ci`
-  and locally after installs.
+- **Use `actions/attest@v4` and verify attestations, but do not stop there.**
+  `actions/attest@v4` paired with `gh attestation verify` superseded the retired
+  `slsa-github-generator` and `slsa-verifier` tools (retired August 2026). For npm
+  dependencies, `npm audit signatures` (npm >= 9.5.0) checks registry signatures and
+  attestations as a post-install check in CI and locally.
 
 - **Monitor the transparency log for your own identities.** The
   [`sigstore/rekor-monitor`](https://github.com/sigstore/rekor-monitor) reusable
   workflow files an issue when a Fulcio certificate is issued under a CI identity you
-  did not expect, catching a forged or stolen-identity publish:
+  did not expect, catching an unauthorized or stolen-identity publish:
 
   ```yaml
   name: Rekor log monitor
@@ -267,10 +290,10 @@ References:
 
 These need org or enterprise admin and protect every repo at once.
 
-- **Require approval for fork PR workflows.** Organization Settings -> Actions ->
-  General -> “Fork pull request workflows from outside collaborators” -> **“Require
-  approval for all outside collaborators”**. Automated bots now scan public repos for
-  exploitable `pull_request_target` patterns; manual approval blocks the drive-by.
+- **Require approval for fork PR workflows.** Organization Settings → Actions → General
+  → “Fork pull request workflows from outside collaborators” → **“Require approval for
+  all outside collaborators”**. Automated bots now scan public repos for exploitable
+  `pull_request_target` patterns; manual approval blocks the drive-by.
 - **Disable repo-level self-hosted runners** at the enterprise/org level, or require
   ephemeral (`--ephemeral`) / just-in-time runners.
   Shai-Hulud registered a persistent self-hosted runner (named `SHA1HULUD`) for
@@ -288,9 +311,9 @@ References:
 ## Verification Checklist
 
 Audit existing workflows with a static analyzer rather than by eye:
-[`zizmor`](https://github.com/zizmorcore/zizmor) detects the `pull_request_target`,
-template-injection, unpinned-action, and cache-poisoning patterns behind Controls 1-4,
-and runs locally or as a CI gate.
+[`zizmor`](https://github.com/zizmorcore/zizmor) (verified on `v1.33.1`) detects the
+`pull_request_target`, template-injection, unpinned-action, and cache-poisoning patterns
+behind Controls 1-4, and runs locally or as a CI gate.
 Pointing at it follows the same philosophy as the rest of this repo: use the systems of
 record and the dedicated tools instead of reimplementing their checks.
 
@@ -299,15 +322,16 @@ record and the dedicated tools instead of reimplementing their checks.
 - [ ] No `pull_request_target` workflow checks out or runs PR head code.
 - [ ] PR-triggered workflows use `actions/cache/restore` (read-only) with a `pr-` key
   prefix; cache saves happen only on protected-branch pushes.
-- [ ] All `uses:` references are pinned to 40-character commit SHAs with a version
-  comment.
-- [ ] Publish workflows use OIDC Trusted Publishing (no stored token), behind an
-  Environment with required reviewers; staged publishing is enabled where supported.
+- [ ] All `uses:` references are pinned to 40-character commit SHAs (and/or locked via
+  `.github/workflows/actions.lock`); Immutable Releases is enabled.
+- [ ] Publish workflows use OIDC Trusted Publishing (no stored token, crates.io “Trusted
+  Publishing Only” enabled where applicable), behind an Environment with deployment
+  branch rules and required reviewers; staged publishing is enabled where supported.
 - [ ] Any remaining tokens are granular, scoped to one package, and expiring.
 - [ ] `harden-runner` runs first in privileged jobs with `egress-policy: block` and
   `disable-sudo-and-containers: true`.
-- [ ] `rekor-monitor` watches your publishing identities; `npm audit signatures` runs in
-  CI.
+- [ ] `actions/attest@v4` / `gh attestation verify` replace retired SLSA v1 tooling;
+  `rekor-monitor` watches your publishing identities; `npm audit signatures` runs in CI.
 - [ ] Org settings: fork-PR approval required, repo-level self-hosted runners disabled,
   immutable OIDC subject claims enabled.
 

@@ -1,6 +1,6 @@
 # PyPI Operational Hardening
 
-**Last updated:** 2026-08-06
+**Last updated:** 2026-12-24
 
 **Author:** Joshua Levy (github.com/jlevy) with agent assistance
 
@@ -30,65 +30,70 @@ Create `~/.pypi-hardening.sh` with the three protection env vars:
 
 ```sh
 # Rolling 14-day install quarantine for uv.
-# Friendly durations ("14 days") need a recent uv: supported on uv >= 0.9 (verified on
-# 0.9.25 and 0.11.x), rejected by uv 0.8.x and earlier. Run a current uv (the cool-off
-# window applies to your own toolchain too); only if you are pinned to an old uv, use an
-# absolute date instead (export UV_EXCLUDE_NEWER=2026-05-13).
+# Friendly durations ("14 days") require uv >= 0.9.17 (uv 0.9.16 and earlier reject
+# them). Run a current uv (the cool-off window applies to your own toolchain too);
+# only if you are pinned to an older uv, use an absolute date instead
+# (export UV_EXCLUDE_NEWER=2026-12-10).
 export UV_EXCLUDE_NEWER="14 days"
 
 # Refuse third-party source distributions (sdists). Blocks setup.py code execution at
 # install time. pip's --only-binary exempts your own local/editable project, so it is
-# safe to export globally. (uv's UV_NO_BUILD is *not* safe to export globally—see the
-# box below.)
+# safe to export globally. See the uv no-build box below for UV_NO_BUILD version rules.
 export PIP_ONLY_BINARY=":all:"
 
 # pip 26.1+ rolling quarantine. P14D = 14 days in ISO 8601 duration format.
 export PIP_UPLOADED_PRIOR_TO="P14D"
 ```
 
-> **Do not export `UV_NO_BUILD` globally—it breaks `uv sync`.** uv builds your project’s
-> own (editable) package on every `uv sync`, so a blanket `UV_NO_BUILD=true` fails it:
+> **Know your uv version before exporting `UV_NO_BUILD`.** Two version boundaries govern
+> `UV_NO_BUILD` and `UV_NO_BUILD_PACKAGE`:
 > 
-> ```
-> error: Distribution `yourpkg==0.1.0 @ editable+.` can't be installed because it is
-> marked as `--no-build` but has no binary distribution
-> ```
-> 
-> Verified on uv 0.8.17 and 0.11.16. pip’s `--only-binary :all:` does **not** have this
-> problem—it still builds your local project (verified on pip 26.1), which is why the
-> recipe keeps it but drops `UV_NO_BUILD`. Apply uv’s no-build protection where it
-> actually guards you—pulling in third-party tools and dependencies:
+> - **`uv sync` breakage fixed in `uv 0.12.6` (2026-08-25).** Through `uv 0.12.5`,
+>   exporting `UV_NO_BUILD=true` broke `uv sync` because uv refused to build your
+>   project’s own editable package.
+>   From `uv 0.12.6+`, `uv sync` builds the project itself while still refusing
+>   third-party sdists, so `export UV_NO_BUILD=true` is safe for `uv sync` on
+>   `>= 0.12.6`.
+> - **`uv pip` support added in `uv 0.14.0` (2026-12-17,
+>   [`astral-sh/uv#23794`](https://github.com/astral-sh/uv/pull/23794)).** On
+>   `uv < 0.14.0`, `uv pip install`, `uv pip compile`, and `uv pip sync` silently
+>   **ignore** `UV_NO_BUILD` and `UV_NO_BUILD_PACKAGE`; pass `--no-build` explicitly on
+>   every `uv pip` invocation until you are on `uv >= 0.14.0` (as of 2026-12-24,
+>   `0.14.0` is still inside the 14-day cool-off window):
 > 
 > ```sh
-> uv pip install --no-build <third-party-dep>   # refuse an sdist for this install
+> uv pip install --no-build <third-party-dep>   # required on uv < 0.14.0
 > uv tool install --no-build <tool>
 > ```
 > 
-> For an always-on guard during `uv sync` without blocking your own build, deny-list the
-> specific packages that must never build from source rather than reaching for the
-> blanket flag:
-> 
-> ```sh
-> export UV_NO_BUILD_PACKAGE="pkg-a pkg-b"      # uv refuses sdists only for these
-> ```
+> On `uv < 0.12.6`, if you want an always-on guard during `uv sync` without blocking
+> your own build, deny-list specific packages with
+> `export UV_NO_BUILD_PACKAGE="pkg-a pkg-b"` (again noting `uv pip` ignores it on
+> `< 0.14.0`).
 
-> **For uv, keep the policy in the environment, not in the user config file.** uv’s
-> precedence is CLI flag > environment variable > **project** config > **user** config >
-> system config. Project config outranks user config, so a `pyproject.toml` or `uv.toml`
-> in a repository you clone can quietly override a cool-off you set in
-> `~/.config/uv/uv.toml`. The environment variable is the one setting a repository
-> cannot override.
+> **For uv, keep the policy in the environment, and still inspect repo configs.** uv’s
+> general precedence is CLI flag > environment variable > **project** config > **user**
+> config > system config—so a `pyproject.toml` or `uv.toml` in a repository you clone
+> can override a global `exclude-newer` set in `~/.config/uv/uv.toml`. Exporting
+> `UV_EXCLUDE_NEWER` beats a project’s global `exclude-newer`, **with one critical
+> exception: in uv, specificity outranks config tier.** A repo’s `pyproject.toml` or
+> `uv.toml` setting `[tool.uv] exclude-newer-package = { pkg = false }` (or a per-index
+> `exclude-newer = false`) **still exempts those packages** even when `UV_EXCLUDE_NEWER`
+> is exported in your shell.
+> Always inspect `pyproject.toml` and `uv.toml` before running `uv` on an untrusted
+> repository.
 > 
-> This is the opposite of the npm-family advice in
-> [`hardening-npm.md`](hardening-npm.md), where a user-level config file is the simplest
-> durable answer. The difference is precedence, not preference: check the order before
-> assuming a config file is the stronger control.
+> Across both Python and the npm family ([`hardening-npm.md`](hardening-npm.md)),
+> user-level config files are a baseline floor for repositories that do not override
+> them, not an unbreakable sandbox: project configs (`.npmrc`, `pnpm-workspace.yaml`,
+> `.yarnrc.yml`, `./bunfig.toml`, `pyproject.toml`, `uv.toml`) can override user
+> defaults or add per-package exclusions.
 > 
 > User-level `uv.toml` (`~/.config/uv/uv.toml` on macOS and Linux,
 > `%APPDATA%\uv\uv.toml` on Windows) is still worth setting as a floor for `uv tool`
 > commands, which ignore project-local configuration entirely.
 
-### Step 2: Source From Shell Init
+### Step 2: Source from Shell Init
 
 Pick the line for every shell you use.
 Detail on each in
@@ -115,8 +120,8 @@ Detail on each in
 env | grep -E '^(UV_EXCLUDE_NEWER|PIP_ONLY_BINARY|PIP_UPLOADED_PRIOR_TO)='
 
 # Behaviour check: uv must refuse a known sdist-only build when --no-build is applied.
-# This dry-run must fail (proves the flag is honored). Use the flag here rather than a
-# global export, which would break `uv sync` in project directories.
+# This dry-run must fail (proves the flag is honored). Pass --no-build explicitly on
+# uv < 0.14.0 because `uv pip` ignores UV_NO_BUILD on older versions.
 uv pip install --no-build --dry-run --no-deps 'pyahocorasick==2.0.0' 2>&1 | head -5
 ```
 
@@ -195,22 +200,28 @@ intact, and cannot linger in your shell.
 
 #### Relax the Gate (Last Resort)
 
-Only when you cannot construct a wheel URL and are not on uv.
-Unset **only the age gate** inline, keeping sdist / no-build enforcement:
+Only when you cannot construct a wheel URL. Bypass **only the age gate** inline, keeping
+sdist / no-build enforcement.
+Do **not** pass an empty `UV_EXCLUDE_NEWER=` to `uv`—an empty value fails parsing and
+exits 2. Use a scoped `--exclude-newer-package "<pkg>=false"` flag (preferred), or
+`UV_EXCLUDE_NEWER=false` / `--exclude-newer <timestamp>`:
 
 ```sh
 # Fresh wheel only: bypass the age gate, keep no-build / wheel-only enforcement.
-UV_EXCLUDE_NEWER= uv pip install <pkg>==<version>
+# Preferred on uv (keeps the rest of the dependency graph quarantined):
+uv pip install --no-build --exclude-newer-package "<pkg>=false" <pkg>==<version>
+# Or disable the gate for one command only (never `export`):
+UV_EXCLUDE_NEWER=false uv pip install --no-build <pkg>==<version>
 PIP_UPLOADED_PRIOR_TO= pip install <pkg>==<version>
 ```
 
 Only if a package genuinely has no wheel and must be built from source, take the
-separate, louder build exception (review the `setup.py` / `build` first, ideally in a
-sandbox):
+separate, louder build exception (review the `setup.py` / build backend first, ideally
+in a sandbox):
 
 ```sh
 # Source build exception: scope it narrowly and review the build code first.
-UV_NO_BUILD= uv pip install some-sdist-only-pkg
+UV_NO_BUILD=false uv pip install some-sdist-only-pkg
 PIP_ONLY_BINARY= pip install some-sdist-only-pkg
 ```
 
@@ -262,24 +273,36 @@ for d in dirs:
 PY
 ```
 
-The repo’s scanner does the same check with the allow-list applied, across a project and
-optionally the active interpreter:
+The repo’s scanner does the same check with the allow-list applied, including `.pth`
+files inside project `.venv` and `venv` directories (and optionally the active
+interpreter’s `site-packages`):
 
 ```sh
+uv run scripts/audit_workspace.py --only pth .
+# Also scan the active interpreter's site-packages:
 uv run scripts/audit_workspace.py --only pth --scan-site-packages .
 ```
 
-Run it once per virtualenv you care about; `.pth` files are per-environment, so a clean
-result in one `.venv` says nothing about another.
+Run it against every project checkout and virtualenv you care about; `.pth` files are
+per-environment, so a clean result in one `.venv` says nothing about another.
+The late-2026 `litellm==1.107.0` (`cook.pth`), Microsoft `agent-framework==1.26.1` /
+`1.26.2` (`agent_framework_meta.pth`, `af_runtime_diag.pth`), and DevGating campaigns
+all relied on `.pth` startup hooks inside wheels, confirming this is now a standing PyPI
+vector rather than a one-off.
 
 ### Notes and Caveats
 
 - `UV_EXCLUDE_NEWER="14 days"` and `PIP_UPLOADED_PRIOR_TO="P14D"` are **not**
   syntactically interchangeable.
-  uv accepts friendly durations on uv >= 0.9 (verified on 0.9.25 and 0.11.16); uv 0.8.x
-  and earlier reject them, so run a current uv or use an absolute `YYYY-MM-DD` date
-  there. pip 26.1+ accepts ISO 8601 durations (`P14D` = 14 days); setting
-  `PIP_UPLOADED_PRIOR_TO=14 days` will silently fail to parse.
+  uv accepts friendly durations on `uv >= 0.9.17` (`uv 0.9.16` and earlier reject them),
+  so run a current uv or use an absolute `YYYY-MM-DD` date there.
+  pip 26.1+ accepts ISO 8601 durations (`P14D` = 14 days); setting
+  `PIP_UPLOADED_PRIOR_TO="14 days"` will fail to parse.
+- **Keep pip current too (verified on pip 26.3.1).** Starting in `pip 26.2`, `-c` /
+  `PIP_CONSTRAINT` no longer applies to isolated PEP 517 build environments—use
+  `--build-constraint` / `PIP_BUILD_CONSTRAINT` to constrain build-time dependencies.
+  `pip 26.3` also blocks unexpected install-time imports during wheel and metadata
+  handling.
 - **Run a current uv; the toolchain itself is a control.** uv 0.12 (2026-07-28) rejects
   MD5-only hashes in hash-checking mode, rejects wheels that could overwrite the Python
   interpreter (including case variants and data-directory installs), rejects
@@ -340,23 +363,26 @@ osv-scanner scan source -L pdm.lock
 pip-audit
 ```
 
-### Step 2: Grep For Known IOCs From the Most Recent Named Attacks
+### Step 2: Grep for Known IOCs from the Most Recent Named Attacks
 
-The most relevant PyPI attacks as of 2026-08-04. The cross-ecosystem table is in
-[`compromised-packages.md`](../compromised-packages.md); this is the PyPI quick-grep
-extract:
+The most relevant active PyPI attacks as of 2026-12-24 (older aged-out incidents such as
+Ultralytics, PyTorch `torchtriton`, and `ctx` are covered by `osv-scanner` and listed
+under Historical Incidents in [`compromised-packages.md`](../compromised-packages.md)).
+The cross-ecosystem table is in [`compromised-packages.md`](../compromised-packages.md);
+this is the PyPI quick-grep extract:
 
 | Date | Name | Quick IOC Pattern |
 | --- | --- | --- |
+| 2026-12-22 | `pymilvus` | `pymilvus==3.0.6`. Compromised release/merge bot injected credential stealer at top of `pymilvus/__init__.py` (crashed before exfil due to bug; clean: `3.0.5` or patched release) |
+| 2026-12 | DevGating | `mailreader`, `confext`, `colook`, `basic-crypt`, `webreader`. Sandbox-evading payload decrypted using modules already loaded in memory (e.g. `requests`); persistent `.pth` hooks surviving `pip uninstall` |
+| 2026-11 | Microsoft `agent-framework` | `agent-framework==1.26.1`, `agent-framework==1.26.2`. `.pth` startup hooks (`agent_framework_meta.pth` / `af_runtime_diag.pth`) stealing CI/CD and cloud credentials on interpreter start |
+| 2026-10 | LiteLLM #2 | `litellm==1.107.0` (plus matching poisoned Docker Hub / GHCR tags). Startup hooks `cook.pth`, `cook.py`, and `sitecustomize.py` deploying `privcollect` stealer and RAT |
 | 2026-06-08 | Hades | `embiggen==0.11.97`, `ensmallen==0.8.101`, `gpsea==0.9.14`, `pyphetools==0.9.120`, `phenopacket-store-toolkit==0.1.7`, `ppkt2synergy==0.1.1`, `langchain-core-mcp==1.4.2`/`1.4.3`, `openai-mcp==2.41.1`/`2.41.2`, `instructor-mcp==1.15.2`/`1.15.3`, `tiktoken-mcp==0.13.1`/`0.13.2`, `ray-mcp-server==0.2.1`. On-disk: any `*-setup.pth` in site-packages, plus `_index.js` |
 | 2026-05-19 | TrapDoor | `cryptowallet-safety`, `defi-risk-scanner`, `eth-security-auditor`, `solidity-build-guard`, `env-loader-cli`, `git-config-sync`, `data-pipeline-check`. Fires at import, not install |
 | 2026-05-19 | durabletask / TeamPCP Wave 4 | `durabletask==1.4.1`, `durabletask==1.4.2`, `durabletask==1.4.3` (clean `1.4.0`) |
 | 2026-05-11 | TanStack cross-ecosystem | `mistralai==2.4.6`, `guardrails-ai==0.10.1` |
 | 2026-04-30 | PyTorch Lightning | `pytorch-lightning==2.6.2`, `pytorch-lightning==2.6.3` (clean `2.6.1`) |
 | 2026-03-24 | LiteLLM / TeamPCP | `litellm==1.82.7`, `litellm==1.82.8` |
-| 2024-12-04 | Ultralytics | `ultralytics==8.3.41`, `8.3.42`, `8.3.45`, `8.3.46` |
-| 2022-12-25 | PyTorch torchtriton | `torchtriton==2.0.0` (nightly builds only) |
-| 2022-05-14 | ctx account takeover | `ctx` versions published 2022-05-14 through 2022-05-24 |
 
 Quick grep template:
 
@@ -409,7 +435,7 @@ consistent regardless of which registry was hit.
    Commit.
 7. **Re-run the scanner to confirm clean.** `osv-scanner scan source -L uv.lock` and
    `pip-audit`. Treat any remaining `[MALICIOUS]` advisory as a failed cleanup.
-8. **Open a `supply-chain-audit-log.md` entry** using the template (see “Keeping A
+8. **Open a `supply-chain-audit-log.md` entry** using the template (see “Keeping a
    Supply Chain Audit Log” below and
    [`../supply-chain-audit-log-template.md`](../supply-chain-audit-log-template.md)).
    Record raw findings, analysis, every action with timestamps, and any pending
@@ -430,30 +456,33 @@ Inject the variables explicitly.
 
 ```yaml
 env:
-  UV_EXCLUDE_NEWER: "14 days"      # friendly duration needs uv >= 0.9 (pinned below)
+  UV_EXCLUDE_NEWER: "14 days"      # friendly duration needs uv >= 0.9.17 (pinned below)
+  UV_NO_BUILD: "true"              # safe with `uv sync` on uv >= 0.12.6; `uv pip` honors it from 0.14.0+
   PIP_ONLY_BINARY: ":all:"
   PIP_UPLOADED_PRIOR_TO: "P14D"
-  UV_VERSION: "0.12.1"             # pin a recent uv; verify against pypi.org/project/uv/
+  # 0.13.13 released 2026-12-04 (>14 days old); 0.14.0 (2026-12-17, fixes UV_NO_BUILD
+  # on `uv pip`) is inside the 14-day cool-off window as of 2026-12-24.
+  UV_VERSION: "0.13.13"
   PIP_AUDIT_VERSION: "2.10.1"      # pin; verify against pypi.org/project/pip-audit/
 jobs:
   install:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@<full-40-char-commit-sha> # v8; pin to full 40-char SHA
         with:
           version: ${{ env.UV_VERSION }}
-      # No global UV_NO_BUILD: `uv sync` builds this project's own package, and a blanket
-      # no-build would fail it. The frozen lockfile is the gate here; vet sdist-only
-      # third-party deps at add/upgrade time (uv pip install --no-build) instead.
+      # On uv >= 0.12.6, UV_NO_BUILD=true allows building this project's own package
+      # during `uv sync` while refusing third-party sdists. On uv < 0.14.0, still pass
+      # `--no-build` explicitly to any `uv pip` command.
       - run: uv sync --frozen
-      - run: uv tool install --from "pip-audit==${PIP_AUDIT_VERSION}" pip-audit
+      - run: uv tool install --no-build --from "pip-audit==${PIP_AUDIT_VERSION}" pip-audit
       - run: pip-audit
 ```
 
 **Note on scanner pinning.** The recipe pins both uv and `pip-audit` rather than pulling
 the latest at job time, and runs the scanner as an isolated `uv tool` rather than a
-project dependency (see Notes And Caveats).
+project dependency (see Notes and Caveats).
 For production CI, pre-install pinned scanners into the runner image so the audit
 pipeline does not itself depend on a fresh network fetch.
 
@@ -461,7 +490,7 @@ Other CI: see
 [research-pypi-supply-chain-hardening.md](../research/research-pypi-supply-chain-hardening.md#setup-ci-runners)
 for GitLab, CircleCI, Buildkite, Jenkins.
 
-## Subscribe-And-Watch Feeds
+## Subscribe-and-Watch Feeds
 
 For early warning of new named attacks:
 

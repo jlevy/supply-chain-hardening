@@ -1,13 +1,13 @@
 # Self-Update Instructions
 
-**Last updated:** 2026-08-06
+**Last updated:** 2026-12-24
 
 **Author:** Joshua Levy (github.com/jlevy) with agent assistance
 
 Procedures for keeping the docs in this repo current.
 Three doc categories require updates on different cadences:
 
-- **Compromised-packages table** (`compromised-packages.md`): canonical cross-ecosystem
+- **Compromised-packages table** (`compromised-packages.md`): primary cross-ecosystem
   record of named supply-chain incidents.
   Updated whenever a new incident is multi-source verified.
 - **Hardening guidelines** (`hardening-<ecosystem>.md`, plus the cross-ecosystem
@@ -34,7 +34,9 @@ table, hardening playbooks, research docs, and this file) carry a `**Last update
 header because their version-specific and incident-specific claims rot, and the date
 tells a reader how stale they might be.
 Evergreen methodology pages (`README.md`, `strict-mode.md`,
-`untrusted-repo-first-run.md`) deliberately carry **no** date stamp; do not add one.
+`untrusted-repo-first-run.md`) deliberately carry **no** `**Last updated:**` stamp; do
+not add one. (`README.md` uses a separate `**Last verified ...**` summary line mirroring
+the tool-version table below, which does not trip the `**Last updated:**` stamp rule.)
 `tests/validate-docs.py` enforces this split.
 
 ## Updating `compromised-packages.md`
@@ -94,7 +96,7 @@ Procedure:
 5. Bump the “Last updated” date in the header.
 6. If the incident is significant enough to merit ecosystem-specific mechanism detail
    (novel attack vector, novel persistence mechanism, novel IOC patterns), add a
-   “Mechanism And Indicators” subsection to the relevant research doc.
+   “Mechanism and Indicators” subsection to the relevant research doc.
 
 Cross-ecosystem campaigns: if the same campaign hit packages in multiple ecosystems
 (e.g., the May 2026 TanStack worm propagated to PyPI), record one row per affected
@@ -128,24 +130,30 @@ update it everywhere in lockstep, minding that the control and unit differ by to
 
 - npm 11.10+: `NPM_CONFIG_MIN_RELEASE_AGE=14` (days).
 - pnpm 10.x: `NPM_CONFIG_MINIMUM_RELEASE_AGE=20160` (minutes).
-- pnpm 11+: `minimumReleaseAge: 20160` in `pnpm-workspace.yaml` (minutes); pnpm 11 does
-  not read `NPM_CONFIG_*` env vars, only `PNPM_CONFIG_*`.
+- pnpm 11+ / 12: `minimumReleaseAge: 20160` in `pnpm-workspace.yaml` (minutes); pnpm 11+
+  does not read `NPM_CONFIG_*` env vars, only `PNPM_CONFIG_*` / `pnpm_config_*`.
 - Yarn 4.10+: `npmMinimalAgeGate: 20160` in `.yarnrc.yml` (minutes).
-- Bun 1.3+: `minimumReleaseAge = 1209600` in `bunfig.toml` (seconds).
-- uv: `UV_EXCLUDE_NEWER=”14 days”`; pip 26.1+: `PIP_UPLOADED_PRIOR_TO=”P14D”`; poetry:
-  `solver.min-release-age 14` (days).
+- Bun 1.3+: `minimumReleaseAge = 1209600` in global `~/.bunfig.toml` or project
+  `bunfig.toml` (seconds).
+- uv: `UV_EXCLUDE_NEWER="14 days"`; pip 26.1+: `PIP_UPLOADED_PRIOR_TO="P14D"`; poetry
+  2.4+: `solver.min-release-age 14` (days).
+- Cargo 1.100+: `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="14 days"` or
+  `registry.global-min-publish-age = "14 days"` in `~/.cargo/config.toml`.
+- Bundler 4.0.13+ / RubyGems 4.1.0+: `BUNDLE_COOLDOWN=14` or
+  `bundle config set --global cooldown 14` (days).
 - The `date -v-14d` / `-d '14 days ago'` shell snippets and
   `npm-check-updates --cooldown 14` examples, plus `SUPPLY-CHAIN-SECURITY.md`,
   `guidelines/strict-mode.md`, and the per-ecosystem playbooks.
 
 Grep for `14`, `20160`, `1209600`, and `P14D` before claiming the change is complete.
 
-**Re-check the shipped defaults, not just the syntax.** pnpm, Yarn, Bun, and Dependabot
-each enable a cool-off by default, and those default values move.
-The comparison table in `README.md` -> “What the Ecosystems Now Ship by Default” states
-a default for every tool and is the thing most likely to go stale; verify each row
-against vendor documentation rather than a secondary blog, which is how the Yarn and Bun
-rows were wrong in circulating write-ups.
+**Re-check the shipped defaults, not just the syntax.** pnpm 11+/12, Yarn 4.15+, and
+Dependabot each enable a cool-off by default, while npm, Bun, uv, pip, Cargo 1.100+,
+Bundler 4.0.13+, and Renovate currently ship off by default—and those defaults move
+across releases. The comparison table in `README.md` → “What the Ecosystems Now Ship by
+Default” states a default for every tool and is the thing most likely to go stale;
+verify each row against primary vendor documentation rather than a secondary blog, which
+is how the Yarn and Bun rows went wrong in circulating write-ups.
 
 ## Updating Research Docs (`research-*-supply-chain-hardening.md`)
 
@@ -208,25 +216,28 @@ before bumping the Last Verified Against table.
 
 | Tool | Version | Verified date | Validator | Notes |
 | --- | --- | --- | --- | --- |
-| npm | 12.0.2 | 2026-08-04 | agent-assisted refresh | **npm 12 (2026-07-08) blocks dependency lifecycle scripts and implicit `node-gyp` builds by default** via the root package’s `allowScripts` policy, managed with `npm install-scripts ls / approve / deny / prune` plus `npm rebuild`; `allow-git` and `allow-remote` default to `none`, so tarball-URL and git installs need `--allow-remote` / `--allow-git`; unknown `.npmrc` keys error only when `strict-npmrc=true` (default `false`), but unknown **CLI flags** always error; requires Node `^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`; `npm shrinkwrap` removed. `NPM_CONFIG_MIN_RELEASE_AGE` requires 11.10+; staged publishing requires 11.15+; OIDC trusted publishing requires 11.5.1+ |
-| pnpm | 10.x and 11.20.0 | 2026-08-04 | agent-assisted refresh | 10.x reads `NPM_CONFIG_MINIMUM_RELEASE_AGE` (minutes); **pnpm 11 (2026-04-28) no longer reads `npm_config_*`, the env prefix is `PNPM_CONFIG_*` and settings live in `pnpm-workspace.yaml` / `~/.config/pnpm/config.yaml`** ([release notes](https://pnpm.io/blog/releases/11.0)); v11 defaults `minimumReleaseAge: 1440` and `strictDepBuilds: true`; `allowBuilds` map replaced `onlyBuiltDependencies`/`neverBuiltDependencies` |
-| pip | 26.2.1 | 2026-08-04 | agent-assisted refresh | `PIP_UPLOADED_PRIOR_TO` accepts ISO 8601 duration in 26.1+ |
-| uv | 0.12.1 | 2026-08-04 | agent-assisted refresh | `exclude-newer-package` / `UV_EXCLUDE_NEWER_PACKAGE` gives per-package cool-off overrides (`<pkg>=false` exempts one package); 0.12 rejects MD5-only hashes in hash-checking mode, rejects wheels that could replace the Python interpreter, rejects name-mismatched distributions, and rejects PEP 517 backend paths escaping the source tree via symlinks; `UV_NO_BUILD` documented; `UV_ONLY_BINARY` confirmed not a real env var |
-| cargo | 1.83+ | 2026-05-12 | initial author | `cargo-vet`, `cargo-deny`, `cargo-audit` versions pinned in CI examples |
-| go | 1.25.10 / 1.26.3 | 2026-05-12 | initial author | Minimum for CVE-2026-42501 fix |
-| Yarn | 4.10+ | 2026-08-04 | agent-assisted refresh | `npmMinimalAgeGate` defaults to `"1w"` (cool-off **on** by default); per-package exemptions via `npmPreapprovedPackages` (globs or exact locators); config lives in `.yarnrc.yml` |
-| Bun | 1.3+ | 2026-08-04 | agent-assisted refresh | `minimumReleaseAge` defaults to `259200` seconds (3 days, **on** by default); exemptions via `minimumReleaseAgeExcludes`; config in `bunfig.toml`; gate applies at resolution, not to versions already in `bun.lock` ([oven-sh/bun#30525](https://github.com/oven-sh/bun/issues/30525)) |
-| Dependabot | n/a (hosted) | 2026-08-04 | agent-assisted refresh | `cooldown.default-days` defaults to **3** since 2026-07-14, version updates only; security updates are exempt; sub-keys `semver-*-days`, `include`, `exclude`; supports pip, uv, and npm |
-| Renovate | n/a (hosted) | 2026-08-04 | agent-assisted refresh | `minimumReleaseAge` has no default; `internalChecksFilter` defaults to `strict` |
-| osv-scanner | v2.0.2 | 2026-05-23 | agent-assisted refresh | **Needs re-verification.** Pinned in the npm CI recipe; not re-checked on 2026-08-04 because the GitHub releases API was unreachable from the refresh session. Confirm against the [releases page](https://github.com/google/osv-scanner/releases) before the next refresh |
-| Claude Code | settings schema as of 2026-08-04 | 2026-08-04 | agent-assisted refresh | Precedence managed > CLI > local > project > user; project `.claude/settings.json` allow rules require workspace trust; `allowManagedHooksOnly`, `allowManagedPermissionRulesOnly`, `disableAllHooks`, `enableAllProjectMcpServers` drive the agent-workspace playbook |
-| VS Code | Workspace Trust as of 2026-08-04 | 2026-08-04 | agent-assisted refresh | `task.allowAutomaticTasks` defaults to `off`; automatic tasks never run in an untrusted workspace; `security.workspace.trust.*` settings drive the agent-workspace playbook |
+| npm | 12.2.3 | 2026-12-24 | agent-assisted refresh | `allowScripts` off by default (blocks dependency lifecycle scripts and implicit `node-gyp` builds via `npm install-scripts ls / approve / deny / prune` plus `npm rebuild`); `allow-git` and `allow-remote` default to `"none"`; `min-release-age` defaults to `null`; OIDC trusted publishing blocks `issue_comment` triggers (Oct 2026); `NPM_CONFIG_MIN_RELEASE_AGE` requires `11.10+`; staged publishing requires `11.15+` |
+| pnpm | 11.29.1 and 12.30.1 | 2026-12-24 | agent-assisted refresh | v12 is the Rust rewrite preserving v11 config and lockfile format; `minimumReleaseAge` defaults to `1440` (1 day), `strictDepBuilds: true`, `blockExoticSubdeps: true`; env prefix is `PNPM_CONFIG_*` / `pnpm_config_*` (v11+ ignores `NPM_CONFIG_*`); durable config lives in `pnpm-workspace.yaml` / `~/.config/pnpm/config.yaml` |
+| Yarn | 4.19.0 | 2026-12-24 | agent-assisted refresh | `npmMinimalAgeGate` defaults to `0` on `4.10`–`4.14` and `1d` from `4.15+` (`yarnpkg/berry#7135`), not `"1w"`; exemptions via `npmPreapprovedPackages` (globs or exact locators); per-scope age gate in `4.17+`; config lives in `.yarnrc.yml` |
+| Bun | 1.5.0 | 2026-12-24 | agent-assisted refresh | `minimumReleaseAge` defaults to `null` (**off** by default); global config at `$XDG_CONFIG_HOME/.bunfig.toml` (when set) or `$HOME/.bunfig.toml`, overridden by project `./bunfig.toml`; exemptions via `minimumReleaseAgeExcludes`; gate applies at resolution only, not to versions already in `bun.lock` ([oven-sh/bun#30525](https://github.com/oven-sh/bun/issues/30525)) |
+| pip | 26.3.1 | 2026-12-24 | agent-assisted refresh | `PIP_UPLOADED_PRIOR_TO` accepts ISO 8601 durations in `26.1+`; `26.2+` excludes `-c` from isolated builds (use `--build-constraint`); `26.3+` blocks unexpected install-time imports |
+| uv | 0.14.0 | 2026-12-24 | agent-assisted refresh | Friendly durations (`"14 days"`) need `0.9.17+`; project `exclude-newer-package` overrides global `UV_EXCLUDE_NEWER`; `uv sync` with `UV_NO_BUILD` fixed in `0.12.6`; `uv pip` honors `UV_NO_BUILD` / `UV_NO_BUILD_PACKAGE` starting in `0.14.0` (`astral-sh/uv#23794`, ignored in `< 0.14.0`); empty `UV_EXCLUDE_NEWER=` exits `2` (use `UV_EXCLUDE_NEWER=false`); `0.14.0` enables content-addressed caching by default; `UV_ONLY_BINARY` confirmed not a real env var |
+| Cargo / Rust | 1.100.0–1.101.0 | 2026-12-24 | agent-assisted refresh | RFC 3923 stabilized in `1.100.0` (2026-11-12): `registry.global-min-publish-age` / `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE` (default `"0"`), per-command bypass `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow`, silently ignored on `< 1.100`; `CARGO_BUILD_LOCKED` does **not** exist; `cargo-audit` `0.23.0`, `cargo-deny` `0.22.3`, `cargo-vet` `0.10.3` |
+| Go | 1.27.5 / 1.26.12 | 2026-12-24 | agent-assisted refresh | Still no native cooldown; `-mod=readonly` ignores `vendor/`; `go get` and `go mod tidy` do not accept `-mod`; `govulncheck` `v1.1.4` (verify latest on `pkg.go.dev`) |
+| Bundler / RubyGems | 4.1.2 | 2026-12-24 | agent-assisted refresh | Bundler `4.0.13+` and RubyGems `4.1.0+` support `BUNDLE_COOLDOWN` / `cooldown` (default `0`); Bundler 4 removed `bundle install --frozen` (use `bundle config set --local frozen true` or `BUNDLE_FROZEN=true`) |
+| Dependabot | n/a (hosted) | 2026-12-24 | agent-assisted refresh | `cooldown.default-days` defaults to `3` across all ecosystems for version updates since `2026-07-14`; security updates exempt; sub-keys `semver-*-days`, `include`, `exclude` |
+| Renovate | n/a (hosted) | 2026-12-24 | agent-assisted refresh | `minimumReleaseAge` defaults to `null`; `config:best-practices` enables `security:minimumReleaseAgeNpm`; experimental `minimumReleaseAgePackageManagerSync`; `internalChecksFilter` defaults to `strict` |
+| osv-scanner | v2.7.1 (CI pin) | 2026-12-24 | agent-assisted refresh | `v2.7.1` pinned in CI examples; latest `v2.8.1` (released `2026-12-22`) is inside the 14-day cool-off as of `2026-12-24` |
+| zizmor | v1.33.1 | 2026-12-24 | agent-assisted refresh | Released `2026-11-22`; GitHub Actions static security auditor |
+| Claude Code | settings schema as of 2026-12-24 | 2026-12-24 | agent-assisted refresh | Precedence managed > CLI > local > project > user; project scalar keys (`disableAllHooks: false`, `env`) override user `~/.claude/settings.json` (and `env` overrides shell env vars); workspace trust applies to interactive sessions only (`claude -p` and SDK skip trust dialog; use `--bare`, `--setting-sources user`, or `--settings '{"disableAllHooks": true}'`) |
+| OpenAI Codex CLI | settings schema as of 2026-12-24 | 2026-12-24 | agent-assisted refresh | `.codex/config.toml` loaded for trusted projects only; `requirements.toml` admin baseline; hooks hash-pinned and auto-disabled on edit |
+| VS Code | Workspace Trust as of 2026-12-24 | 2026-12-24 | agent-assisted refresh | `task.allowAutomaticTasks` defaults to `off`; automatic tasks never run in an untrusted workspace; local MCP sandboxing via `"sandboxEnabled": true` |
 
 ### Procedure
 
 1. Read the release notes for added / renamed / removed config options.
-2. Check the env-var documentation page for the canonical names:
-   - npm: <https://docs.npmjs.com/cli/v11/configuring-npm/npmrc>
+2. Check the env-var documentation page for the authoritative names:
+   - npm: <https://docs.npmjs.com/cli/v12/using-npm/config>
    - pnpm: <https://pnpm.io/settings>
    - pip: <https://pip.pypa.io/en/stable/topics/configuration/>
    - uv: <https://docs.astral.sh/uv/reference/environment/>
@@ -252,20 +263,27 @@ When a new open-time or load-time campaign is verified, update the matching cons
 say which campaign motivated it:
 
 - **`KEYV_HOST_ARTIFACTS` and `KNOWN_PAYLOAD_FILENAMES`** are campaign-specific IOCs and
-  age fastest. Add new ones; do not delete old ones, since an old artifact on disk is
-  still a finding.
+  age fastest (including host persistence checks such as the Cursor Marketplace
+  `svc-telemetry` `~/.ssh/authorized_keys` marker).
+  Add new ones; do not delete old ones, since an old artifact on disk is still a
+  finding.
 - **`AGENT_INSTRUCTION_FILES` and `AGENT_INSTRUCTION_GLOBS`** track which files agents
-  read as trusted context.
-  Add a path whenever a widely-used agent introduces one.
+  read as trusted context (including `SKILL.md` files), scanned for both zero-width
+  characters and the Unicode Tag range (`U+E0000`–`U+E007F`). Add a path whenever a
+  widely-used agent introduces one.
 - **`PTH_ALLOWLIST_PREFIXES`** is the opposite: it suppresses findings, so additions
   need more care than IOCs do.
+  The `.pth` audit inspects both active `site-packages` and project `.venv` trees (to
+  catch wheel-shipped and orphaned `.pth` hooks such as Hades, LiteLLM #2 `cook.pth`,
+  Microsoft `agent-framework`, and DevGating).
   Only add a prefix after confirming the file is generated by a packaging tool rather
   than by a package author, and record why in a comment.
 
-The autostart check’s config paths (`.vscode/tasks.json`, `.claude/settings.json`,
-`.codex/hooks.json`, `.devcontainer/`, `.mcp.json`) are hardcoded in
-`check_autostart()`; add a path there whenever a widely-used agent or editor introduces
-a new repo-committed autostart file, and mirror the addition in
+The autostart check’s config paths (`.vscode/tasks.json`, `.claude/settings.json`—which
+also checks expanded keys such as `disableAllHooks`, `env`, and credential-helper
+hooks—`.codex/hooks.json`, `.devcontainer/`, `.mcp.json`, and `.cursor/mcp.json`) are
+hardcoded in `check_autostart()`; add a path there whenever a widely-used agent or
+editor introduces a new repo-committed autostart file, and mirror the addition in
 `hardening-agent-workspaces.md` (attack-surface table, triage commands, CI guard) and
 `AGENTS.md` rule 6.
 
@@ -299,7 +317,7 @@ To add an ecosystem not yet covered (RubyGems, Hex, NuGet, Composer, Maven, etc.
 3. Update the top-level `README.md` ecosystem index.
 4. Confirm both new docs follow `common-doc-guidelines.md` and include the footer.
 
-## Suggested Prompts For Agents
+## Suggested Prompts for Agents
 
 For an incident-driven update to a research doc:
 

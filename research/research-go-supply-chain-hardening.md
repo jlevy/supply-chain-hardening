@@ -1,6 +1,6 @@
 # Go Supply Chain Hardening
 
-**Last updated:** 2026-05-23
+**Last updated:** 2026-12-24
 
 **Author:** Joshua Levy (github.com/jlevy) with agent assistance
 
@@ -15,7 +15,7 @@ The doc has three parts:
    what residual risks remain.
 2. **Notable Exploits**: the named incidents, with affected modules and dates so you can
    spot-check installed `go.mod` files.
-   The canonical cross-ecosystem table is in
+   The cross-ecosystem table is in
    [`compromised-packages.md`](../compromised-packages.md); this section provides
    Go-ecosystem context, not a duplicate.
 3. **Best Practices for Hardening**: copy-pasteable configuration for the `go`
@@ -27,8 +27,10 @@ authoritative sources to verify against.
 ## Scope
 
 **In scope:** developer-workstation and CI-runner hardening for Go modules.
-Configuration of the `go` toolchain (Go 1.21+, with `go mod tidy -diff` requiring Go
-1.23+). IOC feeds and local scanners.
+Configuration of the `go` toolchain (verified against Go `1.27.5` and `1.26.12`,
+released 2026-12-08; minimum `1.25.10` / `1.26.3` for the CVE-2026-42501 fix;
+`go mod tidy -diff` requires Go 1.23+). Go 1.27 still has no native module cooldown or
+release-age gate. IOC feeds and local scanners.
 Cross-platform: macOS, Linux, and Windows.
 
 **Out of scope:** private module proxy hosting (Athens, Artifactory Go).
@@ -129,12 +131,12 @@ Despite these strengths, several attack vectors remain:
    [golang/go#38571](https://github.com/golang/go/issues/38571)) show the boundary is
    non-trivial.
 
-## How Big Is This Problem For Go Modules?
+## How Big Is This Problem for Go Modules?
 
 **Named incidents per year.** The number of confirmed malicious Go module incidents is
-small in absolute terms.
-The research record through May 2026 shows roughly a dozen distinct campaigns across
-four years:
+small in absolute terms compared to npm or PyPI, though late 2026 brought larger
+multi-ecosystem campaigns reaching Go modules.
+The research record through December 2026 includes:
 
 - **2021-2025:** the BoltDB typosquat (`github.com/boltdb-go/bolt`), discovered February
   2025 but cached since November 2021 (1 module).
@@ -150,8 +152,14 @@ four years:
   [BleepingComputer](https://www.bleepingcomputer.com/news/security/linux-wiper-malware-hidden-in-malicious-go-modules-on-github/)).
 - **2025 Q2:** MongoDB qmgo typosquats (2 variants, June 2025;
   [GitLab](https://about.gitlab.com/blog/gitlab-catches-mongodb-go-module-supply-chain-attack/)).
-- **2026 Q2:** CVE-2026-42501, a toolchain-level checksum bypass (not a malicious
-  package, but a mechanism flaw; fixed May 2026).
+- **2026 Q2:** CVE-2026-42501, a toolchain-level checksum bypass (fixed May 2026 in Go
+  1.25.10 and 1.26.3), the `shopsprint/decimal` long-lived proxy-cached typosquat, and
+  the `BufferZoneCorp` cluster (`MAL-2026-3620` through `MAL-2026-3629`, 10 malicious Go
+  modules impersonating libraries like `go-retryablehttp` and `go-envconfig`).
+- **2026 Q4:** **PolinRider** (November 2026), a DPRK-linked multi-ecosystem campaign
+  that expanded to 80+ Go modules alongside npm and Packagist using Git history
+  rewriting and blockchain-based C2
+  ([Socket](https://socket.dev/blog/polinrider-north-korea-linked-supply-chain-campaign-expands)).
 
 By comparison, npm saw hundreds of malicious packages per incident in the 2025-2026 wave
 (796 in Shai-Hulud 2.0 alone, 84 versions in TanStack), with named campaigns occurring
@@ -183,9 +191,9 @@ incidents, but the urgency is qualitatively different from the npm or PyPI ecosy
 
 * * *
 
-# Part 2: Notable Exploits To Be Aware Of
+# Part 2: Notable Exploits to Be Aware Of
 
-The canonical cross-ecosystem table of named supply-chain incidents lives in
+The cross-ecosystem table of named supply-chain incidents lives in
 [`compromised-packages.md`](../compromised-packages.md).
 Filter to `Ecosystem = Go` for the rows relevant to this guide.
 New rows go there first; this section does not duplicate them.
@@ -195,14 +203,19 @@ New rows go there first; this section does not duplicate them.
 machine that built or ran code importing the malicious module, and (4) inspect the
 system for persistence mechanisms (backdoors, SSH keys, cron jobs).
 
-**Trend line:** through May 2026, Go module supply-chain attacks are infrequent (roughly
-quarterly) and small in scale (1-7 modules per campaign).
-The predominant vector is typosquatting, not account takeover or worm propagation.
-Notably, the npm/PyPI worm campaigns of 2026 (Shai-Hulud, Mini Shai-Hulud, TeamPCP) did
-**not** propagate to Go modules: the worms steal npm tokens and PyPI API keys from CI
-runners, which have no Go equivalent.
-The recurring Go-specific risk remains module-proxy caching persistence (see
-`shopsprint/decimal` below), not worms.
+**Trend line:** through December 2026, Go module supply-chain attacks remain far less
+frequent than npm or PyPI, and install-time worms (Shai-Hulud, Mini Shai-Hulud, TeamPCP)
+did not propagate to Go because Go has no install hooks or separate registry tokens.
+However, late 2026 saw larger typosquat and maintainer-takeover clusters targeting Go
+specifically: the May 2026 **`BufferZoneCorp`** cluster (`MAL-2026-3620` through
+`MAL-2026-3629`, 10 sleeper/typosquat modules under `github.com/BufferZoneCorp/*`
+tampering with `GOPROXY` / `go.sum` and planting SSH keys) and the November 2026
+**`PolinRider`** campaign (80+ Go modules within a DPRK-linked cross-ecosystem operation
+using Git history rewriting and blockchain C2). See
+[`../compromised-packages.md`](../compromised-packages.md) for current watch-list
+entries and IOC references.
+Module-proxy caching persistence (`shopsprint/decimal`, BoltDB) also remains a recurring
+Go-specific risk.
 
 ## BoltDB Typosquat: Mechanism and Indicators (2021-2025)
 
@@ -286,7 +299,7 @@ GitHub removed the modules after notification.
 [BleepingComputer](https://www.bleepingcomputer.com/news/security/linux-wiper-malware-hidden-in-malicious-go-modules-on-github/);
 [The Hacker News](https://thehackernews.com/2025/05/malicious-go-modules-deliver-disk.html))
 
-## Fake `x/crypto` With Rekoobe Backdoor (February 2025, Detected Early 2026)
+## Fake `x/crypto` with Rekoobe Backdoor (February 2025, Detected Early 2026)
 
 **Module path:** `github.com/xinfeisoft/crypto` (impersonates `golang.org/x/crypto`).
 
@@ -343,13 +356,16 @@ Identical obfuscation technique and filenames across all seven modules.
 
 * * *
 
-# Part 3: Best Practices For Hardening
+# Part 3: Best Practices for Hardening
 
 ## How Go Module Configuration Works
 
 Go module behavior is controlled by environment variables, `go.mod` directives, and
 `go.sum` checksums. Unlike npm, there is no layered config-file precedence to worry
-about. The relevant environment variables:
+about. Note that Go 1.27 (`1.27.5` / `1.26.12`) still has **no native module cooldown or
+release-age gate**; apply release-age delays at the Renovate/Dependabot or internal
+proxy layer instead.
+The relevant environment variables:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -357,10 +373,11 @@ about. The relevant environment variables:
 | `GOSUMDB` | `sum.golang.org` | Checksum database for module verification. |
 | `GONOSUMDB` | (empty) | Comma-separated glob patterns of modules to skip checksum verification. |
 | `GOPRIVATE` | (empty) | Modules matching these patterns skip both the proxy and the checksum database. Sets `GONOSUMDB` and `GONOPROXY` implicitly. |
-| `GOFLAGS` | (empty) | Default flags appended to every `go` command. `-mod=readonly` prevents implicit `go.mod`/`go.sum` modification. |
+| `GOFLAGS` | (empty) | Default flags appended to every `go` command. **Do not set `-mod=readonly` globally** if you work on repos with `vendor/` (see Control 2 below). |
 
-**Operational conclusion:** set `GOPROXY`, `GOSUMDB`, and `GOFLAGS` explicitly in your
-shell environment. Do not rely on the defaults being correct in all contexts.
+**Operational conclusion:** set `GOPROXY`, `GOSUMDB`, and `GONOSUMDB` explicitly in your
+shell environment, and leave `GOFLAGS` free of a global `-mod=readonly` so Go’s default
+mode selection works cleanly for both standard and vendored repositories.
 Avoid widening `GOPRIVATE` or `GONOSUMDB` beyond what is strictly necessary for internal
 modules.
 
@@ -383,15 +400,26 @@ Stating these explicitly prevents override by project-level environment files, C
 misconfigurations, or `.envrc` files that set `GONOSUMDB=*` or `GOPRIVATE=*` to work
 around proxy issues.
 
-### Control 2: Readonly Module Mode
+### Control 2: Readonly and Vendor Module Mode (Default Behavior and `GOFLAGS` Caveat)
 
-```sh
-export GOFLAGS="-mod=readonly"
-```
+Since Go 1.14, the `go` command **already defaults to `-mod=readonly`** when no
+top-level `vendor/` directory exists, and **automatically defaults to `-mod=vendor`**
+when a top-level `vendor/` directory is present (with `go 1.14+` in `go.mod`).
 
-Prevents `go build`, `go test`, `go run`, and `go install` from silently modifying
-`go.mod` or `go.sum`. Any dependency change must be an explicit `go get` or
-`go mod tidy` invocation.
+**Do not export `GOFLAGS="-mod=readonly"` globally** if you work in repositories that
+use `vendor/`:
+
+- **Breaks vendoring silently:** setting `GOFLAGS="-mod=readonly"` globally **forces Go
+  to ignore `vendor/`** and resolve dependencies from the module cache or network
+  instead, defeating hermetic vendored builds.
+- **Rejected by dependency-management commands:** `go get` and `go mod tidy` reject
+  `-mod` flags (`go get` errors on `-mod=readonly`, and `go mod tidy` does not accept
+  `-mod=mod` or `-mod=readonly`).
+
+Rely on Go’s built-in defaults for daily work—which already prevent `go build`,
+`go test`, `go run`, and `go install` from modifying `go.mod` or `go.sum`—and pass
+`-mod=readonly` or `-mod=vendor` explicitly per command or per CI job only when you want
+to assert a specific mode for a known repository layout.
 
 ### Control 3: Checksum Verification and Drift Detection
 
@@ -404,11 +432,13 @@ Run both in CI. `go mod verify` catches tampering in the module cache.
 `go mod tidy -diff` (Go 1.23+) catches stale or missing entries in `go.mod` and
 `go.sum`.
 
-## Vendor Mode As a Defense
+## Vendor Mode as a Defense
 
 `go mod vendor` copies all dependencies into a `vendor/` directory within the project.
-Building with `-mod=vendor` (or `GOFLAGS="-mod=vendor"`) uses only vendored code, with
-no network fetches.
+When a top-level `vendor/` directory is present (with `go 1.14+` in `go.mod`), Go
+selects `-mod=vendor` automatically unless overridden by a global
+`GOFLAGS="-mod=readonly"`. You can also assert it explicitly per command
+(`go build -mod=vendor ./...`) for no-network builds.
 
 **Benefits:**
 
@@ -440,7 +470,7 @@ If you clone a repository containing a `go.work` file, the `use` directives cont
 which local paths supply module code.
 Inspect `go.work` files in third-party repositories before running `go build`.
 
-## The Single Source-Of-Truth Hardening Script
+## The Single Source-of-Truth Hardening Script
 
 Create one file, `~/.go-hardening.sh`, in POSIX shell syntax.
 Source it from every shell init that matters.
@@ -455,8 +485,9 @@ export GOPROXY="https://proxy.golang.org,direct"
 export GOSUMDB="sum.golang.org"
 export GONOSUMDB=""
 
-# Prevent go commands from modifying go.mod and go.sum.
-export GOFLAGS="-mod=readonly"
+# Do NOT set GOFLAGS="-mod=readonly" globally: Go 1.14+ already defaults to
+# -mod=readonly without vendor/ and -mod=vendor with vendor/. Setting -mod=readonly
+# globally forces Go to ignore vendor/ and is rejected by `go get` and `go mod tidy`.
 ```
 
 ## Setup: macOS
@@ -491,16 +522,17 @@ macOS Terminal.app opens login shells by default.
 set -gx GOPROXY "https://proxy.golang.org,direct"
 set -gx GOSUMDB "sum.golang.org"
 set -gx GONOSUMDB ""
-set -gx GOFLAGS "-mod=readonly"
+# Do not set GOFLAGS="-mod=readonly" globally; Go 1.14+ defaults to readonly without
+# vendor/ and vendor with vendor/.
 ```
 
-### Verification (Any Shell On macOS)
+### Verification (Any Shell on macOS)
 
 ```sh
 go env GOPROXY      # https://proxy.golang.org,direct
 go env GOSUMDB      # sum.golang.org
-go env GONOSUMDB # (empty)
-go env GOFLAGS      # -mod=readonly
+go env GONOSUMDB    # (empty)
+go env GOFLAGS      # confirm it does not force -mod=readonly across vendored repos
 ```
 
 ## Setup: Linux (Debian/Ubuntu/Fedora/RHEL/Arch)
@@ -537,7 +569,6 @@ Same recipe as macOS fish above.
 GOPROXY=https://proxy.golang.org,direct
 GOSUMDB=sum.golang.org
 GONOSUMDB=
-GOFLAGS=-mod=readonly
 ```
 
 ## Setup: Windows
@@ -549,7 +580,6 @@ GOFLAGS=-mod=readonly
 $env:GOPROXY = "https://proxy.golang.org,direct"
 $env:GOSUMDB = "sum.golang.org"
 $env:GONOSUMDB = ""
-$env:GOFLAGS = "-mod=readonly"
 ```
 
 ### Persistent User-Wide (Survives Reboot)
@@ -558,7 +588,6 @@ $env:GOFLAGS = "-mod=readonly"
 [Environment]::SetEnvironmentVariable("GOPROXY", "https://proxy.golang.org,direct", "User")
 [Environment]::SetEnvironmentVariable("GOSUMDB", "sum.golang.org", "User")
 [Environment]::SetEnvironmentVariable("GONOSUMDB", "", "User")
-[Environment]::SetEnvironmentVariable("GOFLAGS", "-mod=readonly", "User")
 ```
 
 ### Git Bash
@@ -574,78 +603,29 @@ Follow the Linux recipes above.
 
 ## Setup: CI Runners
 
-CI environments do not source user shell init.
-Inject the variables into the runner’s environment explicitly.
-
-### GitHub Actions
-
-```yaml
-env:
-  GOPROXY: "https://proxy.golang.org,direct"
-  GOSUMDB: "sum.golang.org"
-  GONOSUMDB: ""
-  GOFLAGS: "-mod=readonly"
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - run: go mod verify
-      - run: go mod tidy -diff
-      - run: go build ./...
-      - run: go test ./...
-      - name: govulncheck
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./...
-      - name: osv-scanner
-        run: |
-          osv-scanner scan source --lockfile=go.mod
-```
-
-### GitLab CI
-
-```yaml
-variables:
-  GOPROXY: "https://proxy.golang.org,direct"
-  GOSUMDB: "sum.golang.org"
-  GONOSUMDB: ""
-  GOFLAGS: "-mod=readonly"
-
-stages:
-  - build
-
-build:
-  stage: build
-  image: golang:1.24
-  script:
-    - go mod verify
-    - go mod tidy -diff
-    - go build ./...
-    - go test ./...
-    - go install golang.org/x/vuln/cmd/govulncheck@latest && govulncheck ./...
-```
+CI runners do not source user shell init, so inject `GOPROXY`, `GOSUMDB`, and
+`GONOSUMDB` explicitly, run a patched Go toolchain (`1.27.5` / `1.26.12`, or at least
+`1.25.10` / `1.26.3` for CVE-2026-42501), gate on `go mod verify` and
+`go mod tidy -diff`, and pin `govulncheck@v1.1.4` (never `@latest`). For the maintained
+GitHub Actions and GitLab CI workflows, see
+[`../guidelines/hardening-go.md#ci-enforcement`](../guidelines/hardening-go.md#ci-enforcement).
 
 ## IOC Feeds
 
 ### Tier 1: Free, Machine-Readable, Comprehensive
 
-| Feed | Coverage | How To Consume | Update Lag |
+| Feed | Coverage | How to Consume | Update Lag |
 | --- | --- | --- | --- |
 | **Go Vulnerability Database** | Official, curated by the Go security team. Includes malicious modules. | Web: `pkg.go.dev/vuln/`; API: `vuln.go.dev/` | Hours after verification |
 | **OSV.dev** | All ecosystems including Go; malicious packages tagged with `MAL-*` IDs | REST: `POST https://api.osv.dev/v1/query`; `osv-scanner scan source --lockfile=go.mod` | Minutes after upstream advisory |
 | **GitHub Advisory Database (GHSA)** | Go ecosystem advisories | `gh api graphql` for `securityAdvisories`; web filter at `github.com/advisories` | Minutes |
 | **deps.dev** (Google) | Dependency graph and vulnerability rollups | REST: `GET https://api.deps.dev/v3/systems/go/packages/<module>` | Same as OSV |
 
-### Tier 2: Free Public Feeds With Attack-Specific Reporting
+### Tier 2: Free Public Feeds with Attack-Specific Reporting
 
-| Feed | Coverage | How To Consume |
+| Feed | Coverage | How to Consume |
 | --- | --- | --- |
-| **Socket.dev** | Per-package risk scoring; novel-attack tracking; detected BoltDB, hypert, disk-wiper, and Rekoobe campaigns | Web: `socket.dev`; GitHub App for PRs |
+| **Socket.dev** | Per-package risk scoring; novel-attack tracking; detected BoltDB, hypert, disk-wiper, Rekoobe, `shopsprint/decimal`, and PolinRider campaigns | Web: `socket.dev`; GitHub App for PRs |
 | **Aikido Intel** | Live tracker; affected-module lists | Web: `aikido.dev/intel` |
 | **StepSecurity Blog** | CI/CD attack detection | RSS: `stepsecurity.io/blog/feed` |
 | **Datadog Security Labs** | Deep technical analysis | Blog: `securitylabs.datadoghq.com` |
@@ -666,8 +646,8 @@ Call-graph-aware: reports only vulnerabilities in functions your code actually c
 producing significantly fewer false positives than module-level scanners.
 
 ```sh
-# Install
-go install golang.org/x/vuln/cmd/govulncheck@latest
+# Install pinned version (avoid @latest)
+go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
 
 # Scan the current module
 govulncheck ./...
@@ -731,11 +711,13 @@ https://deps.dev/go/github.com%2Fsome%2Fmodule
 
 - [ ] Create `~/.go-hardening.sh` (or platform equivalent).
 - [ ] Hook it from every shell init that matters.
-- [ ] Verify: `go env GOPROXY`, `go env GOSUMDB`, `go env GOFLAGS`.
+- [ ] Verify: `go env GOPROXY`, `go env GOSUMDB`, `go env GONOSUMDB`, and confirm
+  `GOFLAGS` does not force `-mod=readonly` globally across vendored repos.
 - [ ] Run `govulncheck ./...` from each workspace root.
 - [ ] Run `go mod verify` to confirm module cache integrity.
 - [ ] Review `go.mod` for unexpected `replace` directives.
-- [ ] Ensure Go is updated to at least 1.25.10 or 1.26.3 (fixes CVE-2026-42501).
+- [ ] Keep Go updated to current security releases (`1.27.5` / `1.26.12`, released
+  2026-12-08; minimum `1.25.10` or `1.26.3` for the CVE-2026-42501 fix).
 
 ### Per-Project (When Adding or Removing Dependencies)
 
@@ -814,18 +796,32 @@ Docs”.
 - [Socket: Malicious Go Crypto Module Steals Passwords and Deploys Rekoobe Backdoor](https://socket.dev/blog/malicious-go-crypto-module-steals-passwords-and-deploys-rekoobe-backdoor)
 - [The Hacker News: Malicious Go Crypto Module Steals Passwords, Deploys Rekoobe Backdoor](https://thehackernews.com/2026/02/malicious-go-crypto-module-steals.html)
 - [golang/go#79070: CVE-2026-42501, malicious module proxy can bypass checksum database](https://github.com/golang/go/issues/79070)
+- [Socket: Popular Go Decimal Library Typosquat with DNS Backdoor (`shopsprint/decimal`, May 2026)](https://socket.dev/blog/popular-go-decimal-library-typosquat-dns-backdoor)
+- [OSV MAL-2026-3620: BufferZoneCorp malicious Go module cluster (May 2026)](https://osv.dev/vulnerability/MAL-2026-3620)
+- [Socket: PolinRider North Korea-Linked Supply Chain Campaign Expands (Nov 2026)](https://socket.dev/blog/polinrider-north-korea-linked-supply-chain-campaign-expands)
 
 ### Design and Tooling References
 
+- [Go Release History (1.27.5 / 1.26.12, Dec 2026)](https://go.dev/doc/devel/release)
+
 - [Go Blog: How Go Mitigates Supply Chain Attacks (Filippo Valsorda, 2022)](https://go.dev/blog/supply-chain)
+
 - [Google Security Blog: Supply Chain Security for Go, Part 1 (2023)](https://security.googleblog.com/2023/04/supply-chain-security-for-go-part-1.html)
+
 - [Go Vulnerability Management](https://go.dev/doc/security/vuln/)
+
 - [govulncheck Tutorial](https://go.dev/doc/tutorial/govulncheck)
+
 - [Go Modules Reference](https://go.dev/ref/mod)
+
 - [Proposal: Secure the Public Go Module Ecosystem (sum.golang.org design)](https://go.googlesource.com/proposal/+/master/design/25530-sumdb.md)
+
 - [OSV.dev, Open Source Vulnerabilities Database](https://osv.dev/)
+
 - [OSV-Scanner on GitHub](https://github.com/google/osv-scanner)
+
 - [deps.dev API](https://deps.dev/)
+
 - [Sonatype 2026 State of the Software Supply Chain](https://www.sonatype.com/state-of-the-software-supply-chain/introduction)
 
 <!-- This document follows common-doc-guidelines.md.
