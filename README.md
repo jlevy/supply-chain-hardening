@@ -1,18 +1,19 @@
 # Supply Chain Hardening Guidebook
 
-**A supply-chain payload can run at three moments: when you *install* a package, when
-you *import* it, and—since 2026—when you merely *open* a repo.
-This guidebook gives you concrete controls for each moment.** Copy-pasteable playbooks
-for npm, PyPI, crates.io, and Go modules, plus CI/CD pipelines and AI agent workspaces;
-zero-dependency audit scripts; and a curated watch list of recent compromises.
+**A supply-chain payload can run at four moments: when you *install* a package, when you
+*import* it (or start the interpreter), when you merely *open* a repo, and—since late
+2026—when an AI agent *loads a skill, extension, or MCP tool*. This guidebook gives you
+concrete controls for each moment.** Copy-pasteable playbooks for npm, PyPI, crates.io,
+and Go modules, plus CI/CD pipelines and AI agent workspaces; zero-dependency audit
+scripts; and a curated watch list of recent compromises.
 Written so both developers and AI agents can execute it directly.
 
 **Author:** Joshua Levy (github.com/jlevy) with agent assistance
 
-**Last verified 2026-08-04** against npm 12.0.2, pnpm 11.20, Yarn 4.10, Bun 1.3, pip
-26.2, uv 0.12, and the current Claude Code and VS Code trust models
-([full version table](self-update-instructions.md#last-verified-against); Cargo and Go
-rows verified 2026-05-12).
+**Last verified 2026-12-24** against npm 12.2.3, pnpm 11.29.1 and 12.30.1, Yarn 4.19.0,
+Bun 1.5.0, pip 26.3.1, uv 0.14.0, Cargo 1.100–1.101, Go 1.27.5 / 1.26.12, Bundler 4.1.2,
+and the current Claude Code, Codex, and VS Code trust models
+([full version table](self-update-instructions.md#last-verified-against)).
 
 ## Start Here
 
@@ -22,9 +23,10 @@ primary map of the repo:
 
 | Trigger | Runs when | Example | What stops it |
 | --- | --- | --- | --- |
-| **Install-time** | `npm install`, `pip install`, `cargo build` | keyv, Miasma, Shai-Hulud | Cool-off window, disabled install scripts, frozen lockfile: the [ecosystem playbooks](#harden-a-single-ecosystem) |
-| **Load-time** | `require()`, `import`, or *any* interpreter start | node-ipc, Hades `.pth` | Cool-off window and [sandboxed first runs](guidelines/untrusted-repo-first-run.md) only |
+| **Install-time** | `npm install`, `pip install`, `cargo build` | keyv (ChainDrop), Miasma, `arrayref`, Tensorlake | Cool-off window, disabled install scripts, frozen lockfile: the [ecosystem playbooks](#harden-a-single-ecosystem) |
+| **Load-time** | `require()`, `import`, or *any* interpreter start | node-ipc, `indexed-btree`, Hades and LiteLLM `.pth`, PyMilvus | Cool-off window and [sandboxed first runs](guidelines/untrusted-repo-first-run.md) only |
 | **Open-time** | A developer or AI agent *opens* the repo | Miasma/Azure, TrapDoor `CLAUDE.md` | No package-manager control applies. Workspace trust, hook policy, and pre-open triage: the [agent-workspace playbook](guidelines/hardening-agent-workspaces.md) |
+| **Skill-load / Agent-runtime** | An AI agent loads a third-party `SKILL.md`, marketplace extension, or remote MCP tool | `skills.sh` LeaderboardCoup, Cursor Marketplace `anthropic.claude-code` | Skill vetting and pinning, verified extension publishers, credential-less sandboxes, and the [agent-workspace playbook](guidelines/hardening-agent-workspaces.md) |
 
 The install-side setup is one command per tool you use
 ([details, verification, and the remaining tools](guidelines/hardening-npm.md#step-0-the-ten-minute-setup)):
@@ -34,11 +36,14 @@ npm config set min-release-age 14 --location=user         # npm 11.10+; days
 pnpm config set minimumReleaseAge 20160 --location=user   # pnpm 10.16+; minutes
 yarn config set --home npmMinimalAgeGate 20160            # Yarn 4.10+; minutes
 export UV_EXCLUDE_NEWER="14 days"                         # uv; put in shell init
+export CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="14 days"    # Cargo 1.100+; put in shell init
 ```
 
-(Bun needs a per-repo `bunfig.toml`; pip 26.1+ takes `PIP_UPLOADED_PRIOR_TO="P14D"`;
-Cargo and Go have no age gate, so commit the lockfile and build `--locked` /
-`-mod=readonly`.)
+(Bun honours global `$XDG_CONFIG_HOME/.bunfig.toml` or `~/.bunfig.toml`, overridden by a
+project `./bunfig.toml`; pip 26.1+ takes `PIP_UPLOADED_PRIOR_TO="P14D"`; Bundler 4.0.13+
+takes `BUNDLE_COOLDOWN=14`; Go still has no native age gate, so commit `go.sum`, verify
+with `go mod verify`, and review before `go get`—do not set global
+`GOFLAGS="-mod=readonly"`, because it silently ignores `vendor/`.)
 
 Before opening any repo you did not write:
 
@@ -131,11 +136,13 @@ is **opened**: `.claude/settings.json` `SessionStart` hooks, `.vscode/tasks.json
 No install happens, so no install-side control in this repo applies.
 
 **Ecosystems not yet covered:** RubyGems / Bundler and Homebrew have no copy-pasteable
-playbook here yet. The same methodology applies—commit `Gemfile.lock` and install with
-`bundle install --frozen`; use a committed `Brewfile` with `brew bundle`, and disable
-Homebrew auto-update (`HOMEBREW_NO_AUTO_UPDATE=1`) for reproducible installs; verify
-before upgrading—but neither has a native release-age gate, so treat them like Cargo and
-Go (pin, commit the lockfile, review before updating).
+playbook here yet. Bundler 4.0.13+ and RubyGems 4.1.0+ now ship native cooldowns
+(`BUNDLE_COOLDOWN=14` or `bundle config set --global cooldown 14`); commit
+`Gemfile.lock` and enforce frozen installs via `bundle config set --local frozen true`
+or `BUNDLE_FROZEN=true` (Bundler 4 removed `bundle install --frozen`). Homebrew still
+lacks a native client age gate, so treat it like Go: use a committed `Brewfile` with
+`brew bundle`, disable auto-update (`HOMEBREW_NO_AUTO_UPDATE=1`) for reproducible
+installs, and verify before upgrading.
 Adding a full playbook follows
 [self-update-instructions.md](self-update-instructions.md) → “Adding a New Ecosystem”.
 
@@ -168,8 +175,9 @@ For an agent or human walking through every ecosystem on a workstation, in order
 6. **If any hit lands,** follow the “If You Have Hits” section in the relevant playbook
    for credential rotation, downgrade, and post-incident steps.
    If the hit is host persistence, remove it **before** rotating credentials: the
-   2026-08-04 keyv worm’s watcher runs an operator-supplied handler when a stolen token
-   stops working.
+   2026-08-04 keyv (ChainDrop) worm’s watcher runs an operator-supplied handler when a
+   stolen token stops working, and the 2026-10-08 Tensorlake payload executes
+   `rm -rf ~/` on revocation.
 
 The long-form companions live in [`research/`](research/): threat model, attack
 timeline, per-shell setup detail, and severity assessment per ecosystem.
@@ -200,7 +208,7 @@ When the user asks you to harden, audit, or assess a package-manager supply chai
 | “Add a new ecosystem (RubyGems, NuGet, …)” | Follow [self-update-instructions.md](self-update-instructions.md) → “Adding a New Ecosystem”. Cite multiple [authoritative sources](#authoritative-sources). |
 | “Update the watch list with a new incident” | Follow [self-update-instructions.md](self-update-instructions.md) → “Updating `compromised-packages.md`”. Verify with at least two [Incident Reporting Feeds](#incident-reporting-feeds-free-public-two-source-verification). |
 
-[`AGENTS.md`](AGENTS.md) carries the same table plus a Safety Rule For Agents block, for
+[`AGENTS.md`](AGENTS.md) carries the same table plus a Safety Rule for Agents block, for
 IDEs and agents that auto-load that filename.
 
 ## Safety Note
@@ -248,9 +256,10 @@ recognise, plus enough context to make the hardening guides concrete.
 
 The repo organises its controls along two orthogonal axes:
 
-- **Trigger class**: *when the payload runs* (install-, load-, or open-time).
-  This is the primary lens—the table in [Start Here](#start-here)—because it maps
-  one-to-one onto which control stops an attack.
+- **Trigger class**: *when the payload runs* (install-, load-, open-time, or skill-load
+  / agent-runtime). This is the primary lens—the table in
+  [Start Here](#start-here)—because it maps one-to-one onto which control stops an
+  attack.
 - **Layer**: *where enforcement lives* (developer shell, project config, CI, registry,
   sandbox, incident response).
   Use this second lens to decide where to put a control so that it cannot be bypassed or
@@ -263,7 +272,7 @@ elsewhere for L4. Everything in the repo maps to one of these layers.
 | Layer | What | Where in this repo |
 | --- | --- | --- |
 | **L1** Developer defaults | Shell-init env vars (`UV_EXCLUDE_NEWER`, `NPM_CONFIG_BEFORE`, etc.) that harden every `install` from an interactive shell, plus your user-level and managed agent/editor settings (workspace trust, hook-loading policy) | The four per-ecosystem playbooks; [`SUPPLY-CHAIN-SECURITY.md`](SUPPLY-CHAIN-SECURITY.md) as the portable drop-in; the settings recipes in the [agent-workspace playbook](guidelines/hardening-agent-workspaces.md) |
-| **L2** Project policy | Committed lockfiles, build-script allowlists, registry pins, workspace-level config | “Step 2” of each playbook; `pnpm-workspace.yaml`, `Cargo.lock`, `uv.lock`, `go.sum` |
+| **L2** Project policy | Committed lockfiles, build-script allowlists, registry pins, workspace-level config | Project-policy sections of each playbook; `pnpm-workspace.yaml`, `Cargo.lock`, `uv.lock`, `go.sum` |
 | **L3** CI enforcement | Hardening env vars inside CI runners; scanner jobs that fail merge on findings; publish-pipeline hardening (read-only PR caches, SHA-pinned actions, runner egress block, OIDC/staged publishing, provenance monitoring) | “CI Enforcement” section of each playbook; the cross-ecosystem [CI/CD playbook](guidelines/hardening-ci-cd.md) |
 | **L4** Org registry / proxy | Internal mirror with quarantine and delay policy (Artifactory, Nexus, Verdaccio, devpi) | **Out of scope for hands-on guidance.** Strongest team-level control; implementations vary by org. Use a controlled `GOPROXY` and crates.io vendoring for Go and Rust. |
 | **L5** Untrusted-repo sandbox | Container or namespace-isolated execution for the first run of any third-party repo, plus the pre-open triage of repository-supplied agent and editor config | [`guidelines/untrusted-repo-first-run.md`](guidelines/untrusted-repo-first-run.md); the pre-open triage in the [agent-workspace playbook](guidelines/hardening-agent-workspaces.md) and [`scripts/audit_workspace.py`](scripts/audit_workspace.py) |
@@ -286,10 +295,12 @@ How to read the stack:
 - **L6** is the difference between “a malicious package landed on a developer machine”
   and “a malicious package compromised production.”
   Treat the audit log as the record; do not rely on memory.
-- **The agent and editor workspace is a surface, not a seventh layer.** Open-time
-  attacks are stopped by ordinary L1 controls (your user-level and managed settings,
-  which a repository cannot override) and L5 controls (pre-open triage, sandboxed first
-  runs) applied at a new surface.
+- **The agent and editor workspace is a surface, not a seventh layer.** Open-time and
+  skill-load attacks are stopped by ordinary L1 controls (managed settings, which a
+  repository cannot override—note that in Claude Code, project `.claude/settings.json`
+  scalar keys *can* override user `~/.claude/settings.json`, and `claude -p` / SDK runs
+  skip the interactive workspace trust dialog) and L5 controls (pre-open triage, skill
+  vetting, sandboxed first runs) applied at a new surface.
   The [agent-workspace playbook](guidelines/hardening-agent-workspaces.md) is the L1 and
   L5 recipe for that surface.
 
@@ -297,9 +308,10 @@ Mapping the two axes together:
 
 | Trigger | Example | Layer that helps |
 | --- | --- | --- |
-| Install-time | keyv, Miasma, Shai-Hulud | L1-L4 |
-| Load-time | node-ipc, Hades `.pth` | L1 cool-off and L5 sandbox only |
-| Open-time | Miasma/Azure, TrapDoor `CLAUDE.md` | L1 agent/editor settings and L5 pre-open triage only |
+| Install-time | keyv (ChainDrop), Miasma, `arrayref`, Tensorlake | L1-L4 |
+| Load-time | node-ipc, `indexed-btree`, Hades and LiteLLM `.pth`, PyMilvus | L1 cool-off and L5 sandbox only |
+| Open-time | Miasma/Azure, TrapDoor `CLAUDE.md` | L1 managed agent/editor settings and L5 pre-open triage only |
+| Skill-load / Agent-runtime | `skills.sh` LeaderboardCoup, Cursor Marketplace `anthropic.claude-code` | L1 managed agent/editor settings, skill pinning, and L5 sandbox only |
 
 [`guidelines/strict-mode.md`](guidelines/strict-mode.md) documents the Strict and
 Emergency-Exception modes that sit on top of the Balanced default; agents and high-risk
@@ -320,8 +332,8 @@ advisories, and require explicit human review for dependency updates.
 | --- | --- | --- |
 | npm / pnpm | yes (`NPM_CONFIG_BEFORE`, `MINIMUM_RELEASE_AGE` on pnpm 10.16+, `MIN_RELEASE_AGE` on npm 11.10+) | release-age delay, disabled install scripts, and a frozen lockfile. npm 12 (2026-07-08) blocks dependency lifecycle scripts by default via `allowScripts`, and blocks git and remote-URL dependencies unless `--allow-git` / `--allow-remote` is passed |
 | PyPI (uv, pip 26.1+, poetry 2.4+, pdm) | yes (`UV_EXCLUDE_NEWER`, `PIP_UPLOADED_PRIOR_TO`, `solver.min-release-age`, `--exclude-newer`) | release-age delay, refusal of sdist builds, and a frozen lockfile with hashes |
-| Cargo (crates.io) | no native release-age control | committed `Cargo.lock`, `--locked`, and `cargo audit`/`deny`/`vet` |
-| Go modules | no native release-age control | committed `go.sum`, `go mod verify`, `govulncheck`, and readonly module mode |
+| Cargo (crates.io) | yes in Cargo 1.100+ (`registry.global-min-publish-age`, `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE`) | release-age delay (1.100+), committed `Cargo.lock`, `--locked`, and `cargo audit`/`deny`/`vet` |
+| Go modules | no native release-age control | committed `go.sum`, `go mod verify`, `govulncheck`, and human review before `go get` (avoid global `-mod=readonly`, which ignores `vendor/`) |
 
 **Gate at two layers, not one.** A bot cool-off (Dependabot, Renovate) and a package
 manager cool-off gate different events, so neither substitutes for the other.
@@ -331,37 +343,45 @@ by any CI job that regenerates a lockfile, and by transitive dependencies the bo
 proposed. Renovate’s own documentation recommends configuring the window in both places.
 Set both, at the same number.
 
-For Cargo and Go, “cool-off” can still be implemented through Renovate/Dependabot
-policy, internal mirrors, or update wrappers, but it is not a flag the toolchain
-exposes. The playbooks translate the per-ecosystem pattern into copy-pasteable commands;
-the methodology is what the repo is really about.
+For Go (and Cargo older than 1.100), “cool-off” can still be implemented through
+Renovate/Dependabot policy, internal mirrors, or update wrappers, because Go has no
+native client flag.
+The playbooks translate the per-ecosystem pattern into copy-pasteable
+commands; the methodology is what the repo is really about.
 
 **What this neutralises:** the fast-yanked named incidents above.
 
 **What it does not neutralise on its own:**
 
 - **Long-lived compromises that outlast the window.** BoltDB and `shopsprint/decimal`
-  sat in the Go module proxy for around three years; the `ctx` takeover was live ~10
-  days.
+  sat in the Go module proxy for around three years; `indexed-btree` sat live on npm for
+  ~11 weeks; the `ctx` takeover was live ~10 days.
 - **Lockfiles that already captured a malicious version** before the control was active.
-- **Load-time payloads.** Code that runs at `require()` (node-ipc), at `import`
-  (TrapDoor’s PyPI packages), or at *every interpreter start* (the June 2026 Hades
-  `.pth` wheels). A wheel-only or no-build policy does nothing here, because nothing is
-  built and, for `.pth`, nothing is even imported.
+- **Load-time payloads.** Code that runs at `require()` (node-ipc, `indexed-btree`), at
+  `import` (TrapDoor’s PyPI packages, `pymilvus@3.0.6`), or at *every interpreter start*
+  (Hades, LiteLLM `1.107.0` `cook.pth`, Microsoft `agent-framework`, and DevGating
+  conditional `.pth` hooks).
+  A wheel-only or no-build policy does nothing here, because nothing is built and, for
+  `.pth`, nothing is even imported.
 - **Open-time payloads.** Committed `.claude/settings.json` hooks, `.vscode/tasks.json`
-  `folderOpen` tasks, and agent instruction files carrying zero-width Unicode.
-  These arrive through a git repository rather than a registry, so there is no version
-  to age and no lockfile entry to review.
+  `folderOpen` tasks, and agent instruction files carrying zero-width or Unicode Tag
+  characters. These arrive through a git repository rather than a registry, so there is
+  no version to age and no lockfile entry to review.
   See the [agent-workspace playbook](guidelines/hardening-agent-workspaces.md).
+- **Skill-load and IDE marketplace payloads.** Natural-language `Action-Required`
+  directives in third-party `SKILL.md` files (`skills.sh` LeaderboardCoup) and poisoned
+  auto-updating IDE extensions (Cursor Marketplace `anthropic.claude-code`) bypass
+  language package managers completely.
 - **Publish-pipeline compromises,** where the malicious version ships from the
-  legitimate maintainer’s own CI. By mid-2026 these routinely carry provenance that
-  verifies: @antv forged Sigstore attestations at runtime, and Miasma, IronWorm, and the
-  keyv worm republished through stolen OIDC credentials.
+  legitimate maintainer’s own CI. Throughout 2026 these routinely carried provenance
+  that verifies: @antv forged Sigstore attestations at runtime, and Miasma, IronWorm,
+  keyv (ChainDrop), `@subql/common`, Tensorlake, WPPConnect, and PyMilvus published
+  through stolen or hijacked OIDC Trusted Publishing pipelines.
   A green badge attests to *which pipeline* built a package, not that the pipeline was
   clean.
-- **Bring-your-own-runtime payloads.** The keyv and Hades loaders download a standalone
-  Bun binary, so “we don’t have Bun installed” is not a control and Node-shaped
-  detection misses them.
+- **Bring-your-own-runtime payloads.** The keyv, Tensorlake, and Hades loaders download
+  a standalone Bun binary, so “we don’t have Bun installed” is not a control and
+  Node-shaped detection misses them.
 
 Those require additional controls: lockfile review, typo-resistance checks, the
 per-ecosystem build-time controls in the playbooks, the publish-side controls in the
@@ -382,17 +402,19 @@ version-specific recipes and verification):
 | npm (any) | `NPM_CONFIG_BEFORE=<now-minus-14d>` |
 | npm 11.10+ | `NPM_CONFIG_MIN_RELEASE_AGE=14` (days) |
 | pnpm 10.16-10.x | `NPM_CONFIG_MINIMUM_RELEASE_AGE=20160` (minutes) |
-| pnpm 11+ | `minimumReleaseAge: 20160` in `pnpm-workspace.yaml` (pnpm 11 ignores `NPM_CONFIG_*`) |
-| Yarn 4.10+ | `npmMinimalAgeGate: 20160` in `.yarnrc.yml` (minutes; raises the shipped 1-week default) |
-| Bun 1.3+ | `minimumReleaseAge = 1209600` in `bunfig.toml` (seconds; raises the shipped 3-day default) |
+| pnpm 11+ / 12 | `minimumReleaseAge: 20160` in `pnpm-workspace.yaml` (minutes; ignores `NPM_CONFIG_*`, reads `PNPM_CONFIG_*`) |
+| Yarn 4.10+ | `npmMinimalAgeGate: 20160` in `.yarnrc.yml` (minutes; raises the `1d` default shipped in Yarn 4.15+; `0` on 4.10–4.14) |
+| Bun 1.3+ | `minimumReleaseAge = 1209600` in global `~/.bunfig.toml` or project `bunfig.toml` (seconds; off by default) |
 | uv | `UV_EXCLUDE_NEWER="14 days"`; exempt one package with `exclude-newer-package` |
 | pip 26.1+ | `PIP_UPLOADED_PRIOR_TO="P14D"` |
-| Cargo / Go | no native gate: committed lockfile, `--locked` / `-mod=readonly`, and human review before re-resolution |
+| Cargo 1.100+ | `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="14 days"` or `registry.global-min-publish-age = "14 days"` in `~/.cargo/config.toml` |
+| Bundler 4.0.13+ | `BUNDLE_COOLDOWN=14` or `bundle config set --global cooldown 14` (days) |
+| Go | no native gate: committed `go.sum`, `go mod verify`, and human review before `go get` (avoid global `-mod=readonly`, which ignores `vendor/`) |
 
 The cool-off applies to your **toolchain** as well as your dependencies.
 It is also the only control in this table that does anything about load-time payloads
-such as the Hades `.pth` wheels, since those execute without an install script, a source
-build, or an import.
+such as the Hades and LiteLLM `.pth` wheels, since those execute without an install
+script, a source build, or an import.
 
 **The general principle.** A cool-off works because the registry and researchers detect
 and yank malicious versions while legitimate versions keep accruing age.
@@ -413,7 +435,7 @@ Why at least 14 days:
   *slowest*-detected incidents.
   The `ctx` PyPI takeover was malicious for ~10 days.
   A 7-day window misses it; a 14-day window catches it.
-- **Patch bumps are where malware hides.** Many compromises arrive as a `1.2.3 -> 1.2.4`
+- **Patch bumps are where malware hides.** Many compromises arrive as a `1.2.3 → 1.2.4`
   patch. A trailing-age window neutralises the whole “fresh patch is malicious” class
   regardless of which dependency moved.
 - **The cost is asymmetric.** Waiting 14 days on a routine upgrade is essentially free;
@@ -425,37 +447,37 @@ tokens or production access) should go higher.
 The “Live X hours” timings in [`compromised-packages.md`](compromised-packages.md) are
 the evidence base, so treat 14 days as a balanced minimum and lengthen it to taste.
 
-### What The Ecosystems Now Ship By Default
+### What the Ecosystems Now Ship by Default
 
-The argument for a cool-off is no longer contrarian.
-Between late 2025 and mid-2026 most of the JavaScript toolchain turned one on by
-default, and the automated update bots followed.
-Verified against vendor documentation on 2026-08-04:
+Every major package manager except Go now implements a release-age gate, though most
+still ship it disabled by default.
+Verified against vendor documentation on 2026-12-24:
 
 | Tool | Setting | Unit | Default | On by default? |
 | --- | --- | --- | --- | --- |
 | npm 11.10+ / 12 | `min-release-age` | days | `null` | no |
-| pnpm 11+ | `minimumReleaseAge` | minutes | `1440` (1 day) | **yes** |
-| Yarn 4.10+ | `npmMinimalAgeGate` | duration | `"1w"` (7 days) | **yes** |
-| Bun 1.3+ | `minimumReleaseAge` | seconds | `259200` (3 days) | **yes** |
+| pnpm 11+ / 12 | `minimumReleaseAge` | minutes | `1440` (1 day) | **yes** |
+| Yarn 4.10–4.14 / 4.15+ | `npmMinimalAgeGate` | duration | `0` (4.10–4.14); `1d` (4.15+) | **yes** (4.15+) |
+| Bun 1.3+ | `minimumReleaseAge` | seconds | `null` | no |
 | uv | `exclude-newer` | date or duration | none | no |
 | pip 26.1+ | `--uploaded-prior-to` | ISO 8601 duration | none | no |
+| Cargo 1.100+ | `registry.global-min-publish-age` | duration | `"0"` | no |
+| Bundler 4.0.13+ | `BUNDLE_COOLDOWN` / `cooldown` | days | `0` | no |
 | Dependabot | `cooldown.default-days` | days | `3` | **yes** (version updates only) |
-| Renovate | `minimumReleaseAge` | duration | none | no |
+| Renovate | `minimumReleaseAge` | duration | `null` | no |
 
 Three things follow from this table:
 
-- **npm is the outlier in its own ecosystem.** pnpm, Yarn, and Bun all gate by default;
-  npm ships `null`. If you use npm, you are the one who has to opt in.
-- **Python has no default anywhere.** uv and pip both support a cool-off and neither
-  turns it on, so every Python project starts unprotected.
-- **The 14-day recommendation is now a modest step past the defaults, not a leap.**
-  Yarn’s shipped default is already 7 days, and Dependabot’s is 3.
-
-Defaults do not replace the setting.
-A default protects the tool that ships it, on the machine that has it; a committed
-policy protects the whole team, and only an explicit value tells a reader which window
-you actually chose.
+- **Most package managers still ship the gate off.** Only pnpm 11+/12 (1 day), Yarn
+  4.15+ (1 day), and Dependabot (3 days) enable a cool-off out of the box; npm, Bun, uv,
+  pip, Cargo 1.100+, Bundler, and Renovate all default to off, so every project must opt
+  in explicitly.
+- **Shipped defaults are short.** Even where a tool turns gating on, 1 to 3 days misses
+  slow-detected compromises such as `ctx` (~10 days).
+  Raising the setting to 14 days remains necessary.
+- **Do not rely on defaults.** A default protects only the tool that ships it, on the
+  machine that has it; a committed policy protects the whole team, and only an explicit
+  value tells a reader which window you actually chose.
 
 Scope: applies to `dependencies`, `devDependencies` (historically *more* dangerous,
 since build tooling runs with full developer privileges), `peerDependencies`, and
@@ -489,13 +511,14 @@ published yesterday that fixes a vulnerability you are exposed to), take the exc
   Every major tool now has one, and a committed entry is reviewable in a way an unset
   environment variable never is:
 
-| Tool | Per-package exclude |
+| Tool | Per-package exclude or surgical override |
 | --- | --- |
 | npm 12 | `min-release-age-exclude` (repeatable) |
 | pnpm | `minimumReleaseAgeExclude` (name patterns) |
 | Yarn 4.10+ | `npmPreapprovedPackages` (globs or exact locators) |
 | Bun 1.3+ | `minimumReleaseAgeExcludes` |
 | uv | `exclude-newer-package = { pkg = false }` |
+| Cargo 1.100+ | `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` (per-command bypass; no per-crate exclude yet) |
 | Dependabot | `cooldown.exclude` |
 
 Delete the entry once the version ages past the window.
@@ -503,13 +526,13 @@ An exclude left behind turns a one-off exception into a permanent hole.
 
 - Otherwise install it **surgically**, via a direct tarball / wheel URL or a pinned git
   ref, rather than relaxing the gate.
-  Each playbook’s “When You Intentionally Need A Fresh Package” step has the
+  Each playbook’s “When You Intentionally Need a Fresh Package” step has the
   verify-then-install commands
   ([npm](guidelines/hardening-npm.md#step-4-when-you-intentionally-need-a-fresh-package),
-  [PyPI](guidelines/hardening-pypi.md#step-4-when-you-intentionally-need-a-fresh-package);
-  [crates](guidelines/hardening-crates.md#step-6-when-you-intentionally-need-an-unvetted-crate)
-  and [Go](guidelines/hardening-go.md#verify-a-specific-version-before-adding-it) verify
-  before pinning instead, since they have no cool-off to relax).
+  [PyPI](guidelines/hardening-pypi.md#step-4-when-you-intentionally-need-a-fresh-package),
+  [crates](guidelines/hardening-crates.md#step-6-when-you-intentionally-need-a-fresh-or-unvetted-crate);
+  [Go](guidelines/hardening-go.md#verify-a-specific-version-before-adding-it) verifies
+  before pinning instead, since Go has no native cool-off to relax).
 
 - Log it in `supply-chain-audit-log.md` with a follow-up to confirm the version was not
   yanked after the fact.
@@ -540,8 +563,8 @@ This is one influential school, and the absolutist version trades supply-chain r
 the risk of *not* applying a needed security fix.
 The balance this repo recommends:
 
-- **Default to not updating.** Don’t bump a dependency without a concrete reason ("show
-  me the commit we need"). Minimise the dependency count, and prefer vendoring or
+- **Default to not updating.** Don’t bump a dependency without a concrete reason (“show
+  me the commit we need”). Minimise the dependency count, and prefer vendoring or
   pinning for small, stable libraries.
 - **Monitor CVEs so the exception is data-driven.** The post-install audit commands
   (`npm audit`, `pip-audit`, `cargo audit`, `govulncheck`) and the IOC feeds are how you
@@ -558,13 +581,17 @@ package-manager versions the playbooks have been validated against and the
 re-verification procedure for major-version bumps.
 At a glance:
 
-| Document | When To Update | Typical Cadence |
+| Document | When to Update | Typical Cadence |
 | --- | --- | --- |
 | [`compromised-packages.md`](compromised-packages.md) | A notable new supply-chain incident is verified by at least two independent Tier-2 sources, or by CISA; rows older than ~12 months age out to the recognition-only Historical section, so the active list stays capped | Weeks-to-months |
 | Hardening playbooks ([npm](guidelines/hardening-npm.md), [PyPI](guidelines/hardening-pypi.md), [Rust](guidelines/hardening-crates.md), [Go](guidelines/hardening-go.md)) | A package manager ships a relevant new control, or an existing flag or env-var name changes | Months-to-years |
 | [`guidelines/hardening-agent-workspaces.md`](guidelines/hardening-agent-workspaces.md) | An agent or editor changes its trust model, hook mechanism, or config paths | Months |
 | Research docs (in [`research/`](research/)) | An ecosystem-specific mechanism or control set changes, or a new incident merits a dedicated mechanism deep-dive | Months-to-years |
 | [`supply-chain-audit-log-template.md`](supply-chain-audit-log-template.md) | The audit-log entry format evolves | Rarely |
+
+For the December 2026 threat-landscape assessment and architecture review guiding the
+current refresh, see
+[the 2026-12-24 landscape and architecture brief](docs/project/research/research-2026-12-24-supply-chain-landscape-and-architecture.md).
 
 Every doc follows `common-doc-guidelines.md` (author: jlevy, upstream
 [practical-prose](https://github.com/jlevy/practical-prose)), flagged by the footer at
@@ -599,10 +626,11 @@ agent can execute it directly.**
 | [efij/awesome-claude-code-security](https://github.com/efij/awesome-claude-code-security) and the scanners it indexes | Curated agent-security resources: attacks on and defenses for AI coding agents | Approaches open-time attacks from the agent-tooling side; no package-manager hardening |
 
 The trigger-class framing ([Start Here](#start-here)) is what makes the difference
-practical: install-time advice is plentiful elsewhere, but load-time payloads (Hades
-`.pth`) and open-time payloads (poisoned `CLAUDE.md`, committed editor tasks) defeat
-install-side controls entirely, and the playbooks for those two classes—plus a
-[scanner](scripts/audit_workspace.py) that checks for them—exist only here.
+practical: install-time advice is plentiful elsewhere, but load-time payloads (Hades and
+LiteLLM `.pth`), open-time payloads (poisoned `CLAUDE.md`, committed editor tasks), and
+skill-load payloads (`skills.sh` LeaderboardCoup) defeat install-side controls entirely,
+and the playbooks for those classes—plus a [scanner](scripts/audit_workspace.py) that
+checks for them—exist only here.
 The [freshness protocol](self-update-instructions.md) is the other differentiator: every
 version claim carries a verification date, because in this genre stale advice is
 indistinguishable from wrong advice.
@@ -613,7 +641,7 @@ Every cross-reference in this repo points back here.
 Verify any new incident against at least two of the “Incident Reporting Feeds” before
 adding it to [`compromised-packages.md`](compromised-packages.md).
 
-### Per-Ecosystem Vulnerability Databases (System Of Record)
+### Per-Ecosystem Vulnerability Databases (System of Record)
 
 - **npm:** [OSV.dev npm feed](https://osv.dev/list?ecosystem=npm),
   [GHSA npm filter](https://github.com/advisories?query=type%3Areviewed+ecosystem%3Anpm),

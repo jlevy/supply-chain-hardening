@@ -15,6 +15,9 @@ guardrails-ai, LiteLLM) routinely targeted exactly this moment.
 > 2026 Miasma commits to `Azure/durabletask` planted a `.claude/settings.json`
 > `SessionStart` hook, and the August 2026 keyv worm wrote both that and a
 > `.vscode/tasks.json` `folderOpen` task.
+> In headless **`claude -p`** and **Agent SDK** runs, Workspace Trust is skipped
+> completely—pass `--bare` or `--setting-sources user` whenever invoking Claude Code
+> inside an untrusted repo.
 > Cloning remains safe.
 > Do the triage in [`hardening-agent-workspaces.md`](hardening-agent-workspaces.md) →
 > “Triage Before You Open” before the repo reaches an editor or an agent, then come back
@@ -67,10 +70,23 @@ Notes:
 - For npm/pnpm: also set `NPM_CONFIG_IGNORE_SCRIPTS=true` inside the container as a
   belt-and-braces.
 
-### macOS Sandbox Profile (`sandbox-exec`)
+### macOS Isolation (`sandbox-exec` Caveat and Safer Alternatives)
 
-Lighter weight; not a security boundary as strong as a container, but useful when you
-cannot pull an image.
+> [!WARNING]
+> **A `sandbox-exec` profile with `(allow file-read*)` does NOT isolate home-directory
+> credentials.** Even with `HOME=/tmp`, a sandboxed process can read
+> `/Users/<user>/.aws`, `~/.ssh`, `~/.npmrc`, `~/.pypirc`, `~/.config`, and
+> `~/Library/Keychains` directly by path.
+> `sandbox-exec` is also deprecated by Apple, and deny-list profiles fail open on any
+> credential path you forget to list.
+
+**Prefer container or microVM isolation on macOS:** use `docker run --network=none`
+(above), **Apple `container`**, **Docker Sandboxes**, or **Anthropic `sandbox-runtime`**
+instead of hand-rolled `sandbox-exec` profiles.
+
+Only as a last resort when no container or microVM runtime is available, block sensitive
+credential paths explicitly with `(deny file-read* ...)` rules (and drop
+`(allow network*)` unless the command genuinely requires network):
 
 ```sh
 cat > /tmp/repo-sandbox.sb <<'EOF'
@@ -79,13 +95,29 @@ cat > /tmp/repo-sandbox.sb <<'EOF'
 (allow process-fork)
 (allow process-exec)
 (allow file-read*)
+;; Explicitly block ambient credential paths under the real home directory.
+;; Deny-list caveat: any unlisted credential path remains readable!
+(deny file-read*
+  (subpath (string-append (param "REAL_HOME") "/.aws"))
+  (subpath (string-append (param "REAL_HOME") "/.ssh"))
+  (subpath (string-append (param "REAL_HOME") "/.gnupg"))
+  (subpath (string-append (param "REAL_HOME") "/.config"))
+  (subpath (string-append (param "REAL_HOME") "/.kube"))
+  (subpath (string-append (param "REAL_HOME") "/.docker"))
+  (subpath (string-append (param "REAL_HOME") "/.azure"))
+  (subpath (string-append (param "REAL_HOME") "/.cargo"))
+  (subpath (string-append (param "REAL_HOME") "/Library/Keychains"))
+  (literal (string-append (param "REAL_HOME") "/.npmrc"))
+  (literal (string-append (param "REAL_HOME") "/.pypirc"))
+  (literal (string-append (param "REAL_HOME") "/.netrc")))
 (allow file-write* (subpath (param "REPO")))
 (allow file-write* (subpath "/tmp"))
 (allow file-write* (subpath "/private/tmp"))
-(allow network*)   ; tighten to specific hosts if you can
+;; Omit (allow network*) for offline inspection; add it only if required.
 EOF
-sandbox-exec -f /tmp/repo-sandbox.sb -D REPO="$PWD/REPO" \
-  env HOME=/tmp PATH=/usr/bin:/bin npm install
+sandbox-exec -f /tmp/repo-sandbox.sb \
+  -D REPO="$PWD/REPO" -D REAL_HOME="$HOME" \
+  env HOME=/tmp PATH=/usr/bin:/bin npm install --ignore-scripts
 ```
 
 ### Linux `unshare` / User Namespaces
@@ -102,7 +134,7 @@ unshare --user --net --mount sh -c '
 Caveats: `unshare --user` requires kernel support; the network namespace has no default
 route, so you may need to add a tightly-scoped veth pair if the install needs network.
 
-## What To Strip From the Sandbox
+## What to Strip from the Sandbox
 
 Confirm none of the following are present inside the sandbox:
 
@@ -116,18 +148,18 @@ Confirm none of the following are present inside the sandbox:
 - [ ] No clipboard content (sandbox does not need clipboard access)
 - [ ] Network egress restricted to the explicit registry the repo declares, or `none`
 
-## Per-Ecosystem: What Actually Executes On First Run
+## Per-Ecosystem: What Actually Executes on First Run
 
 | Ecosystem | What runs at install / build / test | Mitigation (still: do it in a sandbox) |
 | --- | --- | --- |
-| npm / pnpm | `preinstall`, `install`, `postinstall`, `prepare`, `prepublish` scripts; implicit `node-gyp` builds driven by `binding.gyp`, which Miasma wave 2 used to evade lifecycle-script monitoring | `NPM_CONFIG_IGNORE_SCRIPTS=true`; npm 12 blocks dependency lifecycle scripts and implicit `node-gyp` builds by default |
-| Python (sdist) | `setup.py`, `setup.cfg`, PEP 517 build backend at `pip install` / `uv pip install` | `PIP_ONLY_BINARY=:all:`; uv `--no-build` per command (don’t export a blanket `UV_NO_BUILD`, it breaks `uv sync` of the repo’s own package) |
-| Python (wheel) | Module top-level code at `import` time. **Also `.pth` files at every interpreter startup**, with no import and no build, which is how the June 2026 Hades campaign ran | No install-time control stops either. Audit `.pth` files (`hardening-pypi.md` → Step 5); isolate at import |
+| npm / pnpm | `preinstall`, `install`, `postinstall`, `prepare`, `prepublish` scripts; implicit `node-gyp` builds driven by `binding.gyp`, which Miasma wave 2 used to evade lifecycle-script monitoring | `NPM_CONFIG_IGNORE_SCRIPTS=true`; npm 12 blocks dependency lifecycle scripts and implicit `node-gyp` builds by default (`--strict-allow-scripts` in CI) |
+| Python (sdist) | `setup.py`, `setup.cfg`, PEP 517 build backend at `pip install` / `uv pip install` | `PIP_ONLY_BINARY=:all:`; `UV_NO_BUILD=true` works with `uv sync` on `uv >= 0.12.6` and with `uv pip` on `uv >= 0.14.0` (pass `--no-build` explicitly on older `uv`) |
+| Python (wheel) | Module top-level code at `import` time. **Also `.pth` files at every interpreter startup**, with no import and no build, which is how the Hades, `litellm@1.107.0`, and `agent-framework` campaigns ran | No install-time control stops either. Audit `.pth` files (`hardening-pypi.md` → Step 5); isolate at import |
 | Rust | `build.rs` at any `cargo build`, `cargo check`, `cargo test`, or `cargo run`; proc-macros at compile time | No flag disables `build.rs`; read it, or build in a sandbox |
 | Go | Test files at any `go test ./...`. No install-time hooks; `go build` itself does not run module code | `-mod=readonly` does not stop test execution; use sandbox for tests |
-| Any (editor / agent) | `.vscode/tasks.json` `folderOpen` tasks, `.claude/settings.json` and `.codex/hooks.json` hooks, `.devcontainer` lifecycle commands, `.mcp.json` servers, at **folder open** | Workspace trust plus a pre-open review; see [`hardening-agent-workspaces.md`](hardening-agent-workspaces.md) |
+| Any (editor / agent) | `.vscode/tasks.json` `folderOpen` tasks, `.claude/settings.json` (hooks, `env`, shell helpers) and `.codex/hooks.json` hooks, `.devcontainer` lifecycle commands, `.mcp.json` / `.cursor/mcp.json` / `.vscode/mcp.json` servers, at **folder open** or headless start | Interactive Workspace Trust plus pre-open review (`audit_workspace.py`); for headless `claude -p` / Agent SDK, always pass `--bare` or `--setting-sources user`; see [`hardening-agent-workspaces.md`](hardening-agent-workspaces.md) |
 
-## When To Skip the Sandbox
+## When to Skip the Sandbox
 
 Skipping is reasonable if **all** of the following hold:
 

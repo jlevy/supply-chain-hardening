@@ -37,13 +37,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ALLOW_LIST = REPO_ROOT / "tests" / "known-env-vars.txt"
 
-# Files to scan. The supply-chain-hardening-engineering-review.md is
-# intentionally NOT scanned: it contains historical references to incorrect
-# env vars by design.
+# Files to scan. Historical reviews in attic/ (such as
+# attic/supply-chain-hardening-engineering-review.md) are intentionally NOT
+# scanned: they contain historical references to incorrect env vars by design.
 SCAN_GLOBS = [
     "README.md",
     "AGENTS.md",
     "SUPPLY-CHAIN-SECURITY.md",
+    "self-update-instructions.md",
+    "compromised-packages.md",
     "guidelines/*.md",
     "research/*.md",
 ]
@@ -58,6 +60,7 @@ ENV_VAR_PATTERN = re.compile(
     r"|PIP_[A-Z0-9_]+"
     r"|UV_[A-Z0-9_]+"
     r"|CARGO_[A-Z0-9_]+"
+    r"|BUNDLE_[A-Z0-9_]+"
     r"|GOPROXY|GOSUMDB|GONOSUMDB|GONOSUMCHECK|GOPRIVATE|GOFLAGS|GOTOOLCHAIN|GOMODCACHE"
     r"|GOVULNCHECK_VERSION"
     r")\b"
@@ -113,8 +116,12 @@ DATED_DOCS = {
     "research/research-go-supply-chain-hardening.md",
 }
 
-# Broader than SCAN_GLOBS: the stamp policy covers every doc in the repo.
+# Broader than SCAN_GLOBS: the stamp policy covers every tracked doc in the repo.
 STAMP_SCAN_GLOBS = ["*.md", "guidelines/*.md", "research/*.md", "scripts/*.md", "tests/*.md"]
+
+# Gitignored local operator files that may exist in a checkout and carry their
+# own dates (e.g. copied from supply-chain-audit-log-template.md).
+IGNORE_LOCAL_FILES = {"supply-chain-audit-log.md"}
 
 LAST_UPDATED_RE = re.compile(r"^\*\*Last updated:\*\*")
 
@@ -127,7 +134,9 @@ def find_stamp_violations() -> list[tuple[Path, int, str]]:
             if not path.is_file() or path in seen:
                 continue
             seen.add(path)
-            rel = str(path.relative_to(REPO_ROOT))
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel in IGNORE_LOCAL_FILES:
+                continue
             stamp_line = 0
             for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if LAST_UPDATED_RE.match(line):

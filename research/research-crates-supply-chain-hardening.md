@@ -1,6 +1,6 @@
 # Crates.io Supply Chain Hardening
 
-**Last updated:** 2026-05-23
+**Last updated:** 2026-12-24
 
 **Author:** Joshua Levy (github.com/jlevy) with agent assistance
 
@@ -22,16 +22,17 @@ The doc has three parts:
 
 # Part 1: Background
 
-The Rust ecosystem uses a single canonical package registry, crates.io, and a single
-canonical build tool, `cargo`. Compared to npm (five competing package managers, mutable
-versions until recently, install-time script execution by default) or PyPI (pip, uv,
-poetry, pdm, setup.py arbitrary code execution), crates.io has several structural
-advantages that reduce supply-chain attack surface.
-It also has one significant gap: `build.rs` scripts run arbitrary code at compile time.
+The Rust ecosystem uses a single primary package registry, crates.io, and a single
+standard build tool, `cargo`. Compared to npm (five competing package managers, mutable
+versions until recently, install-time script execution by default until npm 12) or PyPI
+(pip, uv, poetry, pdm, setup.py arbitrary code execution), crates.io has several
+structural advantages that reduce supply-chain attack surface.
+It also has one significant gap: `build.rs` scripts and procedural macros run arbitrary
+code at compile time.
 
-## How Big Is This Problem For crates.io?
+## How Big Is This Problem for crates.io?
 
-### Named Incidents Per Year
+### Named Incidents per Year
 
 The data is clear: crates.io sees orders of magnitude fewer malicious-package incidents
 than npm or PyPI.
@@ -41,20 +42,23 @@ than npm or PyPI.
   the vast majority. Snyk flagged over 3,000 malicious npm packages in 2024 alone
   ([Snyk, 2025](https://snyk.io/blog/malicious-packages-open-source-ecosystems/)). Named
   high-impact npm incidents in the 2025-2026 window include qix, Shai-Hulud 1.0,
-  Shai-Hulud 2.0, Axios, SAP, TanStack, and several others.
+  Shai-Hulud 2.0, Axios, SAP, TanStack, `@antv`, keyv, and several late-2026 campaigns.
 - **PyPI:** Snyk flagged over 600 malicious PyPI packages in 2024
   ([Snyk, 2025](https://snyk.io/blog/malicious-packages-open-source-ecosystems/)). Named
   incidents include the PyTorch `torchtriton` dependency confusion (2022), the
-  Ultralytics compromise (2024), and TanStack cross-ecosystem propagation to `mistralai`
-  and `guardrails-ai` (2026).
+  Ultralytics compromise (2024), LiteLLM (March and October 2026), TanStack
+  cross-ecosystem propagation to `mistralai` and `guardrails-ai` (2026), Hades (June
+  2026), and Microsoft `agent-framework` (November 2026).
 - **crates.io:** The RustSec Advisory Database and Rust Blog document single-digit
   confirmed malicious crate removals per year in 2022-2024, rising to ~15 in 2025 and
-  32+ in the first five months of 2026. Named incidents: `rustdecimal` typosquat (2022),
-  `faster_log` / `async_println` crypto-key theft (2025), `evm-units` / `uniswap-utils`
-  Web3 targeting (2025), `finch-rst` / `sha-rst` credential theft (2025), the
-  time-utility campaign (2026), and `mysten-metrics` build.rs exfiltration (2026).
-  Download counts for individual malicious crates range from 22 (`sha-rst`) to ~7,400
-  (`uniswap-utils`).
+  accelerating in 2026. Named incidents: `rustdecimal` typosquat (2022), `faster_log` /
+  `async_println` crypto-key theft (2025), `evm-units` / `uniswap-utils` Web3 targeting
+  (2025), `finch-rst` / `sha-rst` credential theft (2025), the time-utility campaign
+  (2026), `mysten-metrics` `build.rs` exfiltration (April 2026), the May 2026 TrapDoor
+  cross-ecosystem campaign (6 crates), and the August 2026 `arrayref@0.3.10` /
+  `internment@0.8.7` / `proc-macro1` maintainer account takeover (`RUSTSEC-2026-0260`
+  through `RUSTSEC-2026-0266`). Download counts for individual malicious crates range
+  from 22 (`sha-rst`) to ~7,400 (`uniswap-utils`).
 
 ### Design Properties That Reduce Attack Surface
 
@@ -68,23 +72,31 @@ than npm or PyPI.
 3. **No install-time script execution by default.** Unlike npm’s `postinstall` or PyPI’s
    `setup.py`, adding a crate to `Cargo.toml` and running `cargo build` does not execute
    arbitrary code at install time (but see `build.rs` below).
-4. **Single canonical registry.** The ecosystem defaults to crates.io with no
-   second-class public registry that could be confused with it.
+4. **Single primary registry.** The ecosystem defaults to crates.io with no second-class
+   public registry that could be confused with it.
    Alternative registries require explicit `[registries]` configuration in
    `.cargo/config.toml`.
 5. **`Cargo.lock` pins exact versions by default.** When `Cargo.lock` exists and
    `--locked` is passed, Cargo will not re-resolve dependencies.
    This removes the transitive-upgrade vector that affects npm `install` and pip
    `install`.
+6. **Native publish-age cooldown in Cargo 1.100+ (RFC 3923).** Stabilized in Rust
+   1.100.0 (2026-11-12), `registry.global-min-publish-age` (env:
+   `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE`) lets Cargo skip versions published more
+   recently than the configured window during dependency resolution.
+7. **Trusted Publishing Only mode on crates.io.** Crate owners can enable “Trusted
+   Publishing Only” (`trustpub_only`) per crate, disabling static API tokens entirely
+   and blocking `pull_request_target` and `workflow_run` workflows from publishing via
+   OIDC.
 
 ### Design Properties That Do Not Reduce Attack Surface
 
 1. **`build.rs` runs arbitrary code at compile time.** This is the Rust equivalent of
    npm’s `postinstall`. Any crate with a `build.rs` script executes that script as part
    of `cargo build`, with full access to the filesystem, network, and environment
-   variables. The `mysten-metrics` incident (RUSTSEC-2026-0107) demonstrated exploitation
-   of this vector: the `build.rs` ran `env`, `cat`, and `ls -R`, then exfiltrated the
-   output via HTTP
+   variables. The `mysten-metrics` incident (RUSTSEC-2026-0107), TrapDoor (May 2026), and
+   `proc-macro1` (August 2026) all demonstrated exploitation of this vector:
+   `mysten-metrics` ran `env`, `cat`, and `ls -R`, then exfiltrated the output via HTTP
    ([GHSA-G38R-8GMR-GHRF](https://github.com/advisories/GHSA-G38R-8GMR-GHRF);
    [DailyCVE](https://dailycve.com/cratesio-malicious-code-rustsec-2026-0107-critical/)).
    Procedural macros (`proc-macro` crates) also execute at compile time with similar
@@ -102,27 +114,31 @@ than npm or PyPI.
    published it last year, beyond crates.io’s account system.
    The September 2025 phishing campaign against crates.io users
    ([Rust Blog, 2025-09-12](https://blog.rust-lang.org/2025/09/12/crates-io-phishing-campaign/);
-   [Socket](https://socket.dev/blog/crates-io-users-targeted-by-phishing-emails))
-   demonstrated that account takeover remains a viable path.
-4. **`cargo install` re-resolves by default.** Without `--locked`, `cargo install`
-   ignores the packaged `Cargo.lock` and resolves fresh versions from the registry,
-   identical to the npm `install` footgun.
+   [Socket](https://socket.dev/blog/crates-io-users-targeted-by-phishing-emails)) and
+   the August 2026 `arrayref` / `internment` takeover demonstrated that account takeover
+   is a practical attack path.
+4. **`cargo install` re-resolved by default before Cargo 1.100.** On Cargo `< 1.100`,
+   `cargo install` without `--locked` ignores the packaged `Cargo.lock` and resolves
+   fresh versions from the registry.
+   Cargo `1.100+` changed `cargo install` to respect the bundled `Cargo.lock` by
+   default, though `cargo install` is still excluded from `global-min-publish-age` and
+   passing `--locked` explicitly remains essential for portability across toolchains.
 
 ### Assessment
 
 crates.io is a **low-to-medium** priority for active hardening relative to npm, and
 roughly comparable to PyPI. The structural advantages (immutable versions, mandatory
-checksums, no default install-time scripts, single registry) mean the ecosystem is
-meaningfully harder to attack at scale.
+checksums, no default install-time scripts, single primary registry, and Cargo 1.100+
+publish-age gating) mean the ecosystem is meaningfully harder to attack at scale.
 Confirmed malicious crate incidents numbered in the single digits per year through 2024,
 rising to ~15 in 2025 and accelerating in 2026, compared to thousands for npm.
-However, `build.rs` provides a compile-time code execution vector that has been
-exploited in practice (RUSTSEC-2026-0107), and the September 2025 phishing campaign
-shows that account-takeover attacks are being attempted against Rust maintainers.
+However, `build.rs` provides a compile-time code execution vector repeatedly exploited
+in 2026 (`mysten-metrics`, TrapDoor, and `arrayref`/`internment` via `proc-macro1`), and
+account-takeover attacks now target widely-depended-on crates.
 The hardening steps in Part 3 are straightforward and worth applying, even though the
 threat volume is far lower than in the npm ecosystem.
 
-## What the Attacks Have In Common
+## What the Attacks Have in Common
 
 Across the confirmed crates.io incidents, the pattern is narrower than in npm:
 
@@ -138,9 +154,9 @@ Across the confirmed crates.io incidents, the pattern is narrower than in npm:
 
 * * *
 
-# Part 2: Notable Exploits To Be Aware Of
+# Part 2: Notable Exploits to Be Aware Of
 
-The canonical cross-ecosystem table of named supply-chain incidents lives in
+The cross-ecosystem table of named supply-chain incidents lives in
 [`compromised-packages.md`](../compromised-packages.md).
 Filter to `Ecosystem = crates.io` for the rows relevant to this guide.
 New rows go there first; this section does not duplicate them.
@@ -149,16 +165,20 @@ New rows go there first; this section does not duplicate them.
 (1) rotate every credential reachable from any machine that compiled the affected crate,
 and (2) remove the dependency, regenerate `Cargo.lock`, and rebuild.
 
-**Trend line:** through May 2026, crates.io incidents appear at a pace of roughly one
-named campaign every 2-3 months, compared to weekly-to-monthly for npm.
-A May 2026 review of the RustSec advisory database and the incident feeds found **no new
-malicious-crate incidents** in that month, and confirmed that the npm/PyPI worm
-campaigns (Shai-Hulud, Mini Shai-Hulud, TeamPCP) did not propagate to crates.io.
-The most recent crates.io incident remains `mysten-metrics@9.0.3` (build.rs
-exfiltration, April 2026). The dominant crates.io vector stays runtime/build-time
-payloads in typosquats (`build.rs`, proc-macros, `#[ctor]`), which a release-age delay
-does not address; the `--locked` and `cargo audit`/`deny`/`vet` controls in Part 3
-remain the right defense.
+**Trend line:** through December 2026, crates.io incidents have moved past isolated
+typosquats into cross-ecosystem campaigns and maintainer account takeovers of
+foundational libraries.
+In **May 2026**, the **TrapDoor** cross-ecosystem campaign shipped 6 malicious crates
+using `build.rs` alongside npm and PyPI payloads.
+On **August 20, 2026**, a maintainer account compromise poisoned `arrayref@0.3.10`,
+`internment@0.8.7`, and `append-only-vec@0.1.9` (`RUSTSEC-2026-0260` through
+`RUSTSEC-2026-0266`, with DPRK threat-actor overlap), yanking prior safe releases to
+force fresh resolutions onto a malicious `proc-macro1` build dependency.
+That fast-yanked account-takeover class (~86 to 107 minutes live) is exactly what Cargo
+1.100’s native `registry.global-min-publish-age` cooldown (stabilized November 2026) now
+neutralizes alongside `--locked` and `cargo audit` / `deny` / `vet`. See
+[`../compromised-packages.md`](../compromised-packages.md) for the complete active watch
+list.
 
 ## Incident Summaries
 
@@ -251,7 +271,7 @@ Sources:
 [Socket](https://socket.dev/blog/5-malicious-rust-crates-posed-as-time-utilities-to-exfiltrate-env-files);
 [The Hacker News, 2026-03-11](https://thehackernews.com/2026/03/five-malicious-rust-crates-and-ai-bot.html).
 
-### `mysten-metrics` build.rs Exfiltration (2026-04)
+### `mysten-metrics` `build.rs` Exfiltration (2026-04)
 
 **Advisory:** RUSTSEC-2026-0107, GHSA-G38R-8GMR-GHRF.
 
@@ -264,9 +284,45 @@ Reported 2026-04-20, removed 2026-04-22.
 Sources: [GHSA-G38R-8GMR-GHRF](https://github.com/advisories/GHSA-G38R-8GMR-GHRF);
 [DailyCVE](https://dailycve.com/cratesio-malicious-code-rustsec-2026-0107-critical/).
 
+### TrapDoor Cross-Ecosystem Campaign (2026-05)
+
+Between May 19 and May 24, 2026, the TrapDoor campaign targeted npm, PyPI, and crates.io
+simultaneously with runtime-specific payloads.
+The crates.io leg published 6 crates (`sui-move-build-helper`, `sui-framework-helpers`,
+`sui-sdk-build-utils`, `move-analyzer-build`, `move-compiler-tools`, and
+`move-project-builder`) whose `build.rs` scripts executed during `cargo build`, located
+Sui and Aptos wallet keystores, XOR-encrypted them with key `cargo-build-helper-2026`,
+and exfiltrated them to GitHub Gists.
+See [`../compromised-packages.md`](../compromised-packages.md) for cross-ecosystem rows.
+
+Sources:
+[The Hacker News](https://thehackernews.com/2026/05/trapdoor-supply-chain-attack-spreads.html);
+[Phoenix Security](https://phoenix.security/trapdoor-supply-chain-ai-poisoning-npm-pypi-crates/).
+
+### `arrayref`, `internment`, and `proc-macro1` Account Takeover (2026-08-20)
+
+**Advisories:** `RUSTSEC-2026-0260` through `RUSTSEC-2026-0266`.
+
+On August 20, 2026, an attacker with DPRK threat-actor overlap compromised a legitimate
+crates.io maintainer account and published poisoned versions of widely-used crates
+(`arrayref@0.3.10`, `internment@0.8.7`, and `append-only-vec@0.1.9`) while yanking prior
+safe versions to force fresh resolutions onto the backdoored releases.
+Each poisoned release injected a dependency on a malicious typosquat crate,
+`proc-macro1` (impersonating `proc-macro2`), whose `build.rs` downloaded and executed a
+remote payload during compilation.
+The Rust Security Response Team removed the malicious crates and restored the yanked
+versions within ~86 to 107 minutes.
+Projects that built with `--locked` against an existing `Cargo.lock` were unaffected;
+the incident directly illustrates why Cargo 1.100’s native publish-age gate
+(`global-min-publish-age`) matters for new resolutions and `cargo update`. See
+[`../compromised-packages.md`](../compromised-packages.md) for full watch-list details.
+
+Sources:
+[RustSec RUSTSEC-2026-0260](https://rustsec.org/advisories/RUSTSEC-2026-0260.html).
+
 * * *
 
-# Part 3: Best Practices For Hardening
+# Part 3: Best Practices for Hardening
 
 ## How Cargo Dependency Resolution Works
 
@@ -277,31 +333,75 @@ tarballs, and verifying checksums against the index.
 The critical precedence:
 
 ```
-HIGHEST PRIORITY  ->  --locked (use Cargo.lock exactly as committed)
-                  ->  Cargo.lock (pin resolved versions)
-                  ->  Cargo.toml version requirements (semver ranges)
-LOWEST PRIORITY   ->  crates.io index (latest compatible version)
+HIGHEST PRIORITY  →  --locked (use Cargo.lock exactly as committed)
+                  →  Cargo.lock (pin resolved versions)
+                  →  registry.global-min-publish-age (Cargo 1.100+; skips versions newer than window during resolution)
+                  →  Cargo.toml version requirements (semver ranges)
+LOWEST PRIORITY   →  crates.io index (latest compatible version)
 ```
 
 Without `--locked`, Cargo may re-resolve to newer versions within the semver range
 specified in `Cargo.toml`. With `--locked`, Cargo refuses to build if the resolved graph
-does not exactly match `Cargo.lock`.
+does not exactly match `Cargo.lock`. On Cargo `1.100+`,
+`registry.global-min-publish-age` filters out versions newer than the configured age
+during fresh resolution or `cargo update` without invalidating entries already pinned in
+`Cargo.lock`.
 
-**Operational conclusion:** always pass `--locked` for builds where reproducibility and
-safety matter (CI, deployments, `cargo install`).
+**Operational conclusion:** combine Cargo `1.100+` publish-age gating
+(`global-min-publish-age = "14 days"`) with explicit `--locked` (or `--frozen`) on every
+build, test, and CI invocation.
 
-## The Three-Control Hardening Pattern
+## The Four-Control Hardening Pattern
 
-### Control 1: `--locked` (Lockfile Enforcement)
+### Control 1: Native Publish-Age Cooldown (Cargo 1.100+, RFC 3923)
 
-Pass `--locked` to `cargo build`, `cargo run`, `cargo test`, and `cargo install`.
+Stabilized in Rust 1.100.0 (2026-11-12), Cargo supports a native release-age cooldown
+that ignores crate versions published more recently than a configured window during
+dependency resolution:
 
+```toml
+# ~/.cargo/config.toml (user-wide) or .cargo/config.toml (project)
+[registry]
+global-min-publish-age = "14 days"
+```
+
+Environment variable equivalent (beats config files):
+
+```sh
+export CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="14 days"
+```
+
+- **Catches:** fast-yanked account takeovers (such as the August 2026 `arrayref@0.3.10`
+  / `internment@0.8.7` incident, live ~86 to 107 minutes) during `cargo update` or fresh
+  resolution.
+- **Per-command bypass (when an urgent security fix is required):**
+  ```sh
+  CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate-name> --precise <version>
+  ```
+- **Caveats to keep in mind:**
+  - **Silently ignored on Cargo `< 1.100`.** Older Cargo releases ignore unknown
+    `[registry]` keys and env vars without error, so verify `cargo --version` before
+    relying on this control.
+  - **Excludes `cargo install`, path dependencies, and git dependencies** (and any
+    custom registry whose index does not publish `pubtime` timestamps).
+  - **Does not invalidate existing `Cargo.lock` entries.** Versions already locked
+    continue to build.
+
+### Control 2: `--locked` (Lockfile Enforcement)
+
+Pass `--locked` (or `--frozen` for offline builds) to `cargo build`, `cargo run`,
+`cargo test`, and `cargo install`.
+
+- **Important: `CARGO_BUILD_LOCKED` does not exist.** Cargo has neither a
+  `CARGO_BUILD_LOCKED` environment variable nor a `[build] locked` key in
+  `.cargo/config.toml`. Always pass `--locked` (or `--frozen`) explicitly on the command
+  line in scripts, `Makefile` targets, and CI jobs.
 - **Catches:** transitive dependency re-resolution to a newly published malicious
   version.
 - **Bypass per command:** omit `--locked` when intentionally updating dependencies, then
   review and commit the updated `Cargo.lock`.
 
-### Control 2: `cargo-audit` (Known-Vulnerability Scanning)
+### Control 3: `cargo-audit` (Known-Vulnerability Scanning)
 
 `cargo-audit` checks your `Cargo.lock` against the RustSec Advisory Database.
 
@@ -315,7 +415,7 @@ cargo audit
 - **Limitation:** reactive, not preventive.
   The advisory must exist before `cargo audit` flags it.
 
-### Control 3: `cargo-deny` (Policy-As-Code)
+### Control 4: `cargo-deny` (Policy-as-Code)
 
 `cargo-deny` enforces configurable policies: banned crate versions, license family
 restrictions, duplicate transitive dependency detection, and allowed registry sources.
@@ -373,7 +473,7 @@ cargo vet import mozilla https://raw.githubusercontent.com/nickel-org/nickel.rs/
 
 Strongest option for teams with a formal review process.
 
-### `cargo-crev` (Community Web-Of-Trust)
+### `cargo-crev` (Community Web-of-Trust)
 
 An alternative to `cargo-vet` using a decentralized web-of-trust model.
 Reviewers publish signed reviews to public Git repositories, and you configure a trust
@@ -400,8 +500,25 @@ osv-scanner scan -L Cargo.lock
 
 ## Setup: macOS, Linux, and Windows
 
-Cargo is cross-platform and the hardening commands are identical across macOS, Linux,
-and Windows. The only variation is shell init for environment-level configuration.
+Cargo is cross-platform and the hardening configuration is identical across macOS,
+Linux, and Windows.
+
+### Cargo 1.100+ Publish-Age Gate
+
+Add the 14-day cooldown to `~/.cargo/config.toml` (or export
+`CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="14 days"` in your shell init so project-local
+`.cargo/config.toml` cannot relax it):
+
+```toml
+# ~/.cargo/config.toml (Cargo 1.100+; silently ignored on Cargo < 1.100)
+[registry]
+global-min-publish-age = "14 days"
+```
+
+```sh
+# Optional env-var enforcement in ~/.zshenv or ~/.bashrc
+export CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="14 days"
+```
 
 ### Shell Alias (All Platforms)
 
@@ -413,63 +530,40 @@ alias cargo-install='cargo install --locked'
 alias cargo-run='cargo run --locked'
 ```
 
-There is no `config.toml` setting to make `cargo build` default to `--locked`; pass it
-explicitly or use the alias.
-`cargo install` also requires `--locked` on every invocation (there is no global config
-equivalent).
+There is no `.cargo/config.toml` key and no `CARGO_BUILD_LOCKED` environment variable to
+make `cargo build` default to `--locked`; pass `--locked` (or `--frozen`) explicitly in
+scripts, `Makefile` targets, and CI jobs.
+Shell aliases protect interactive sessions only.
 
 ### PowerShell
 
 ```powershell
 # Append to $PROFILE
+$env:CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE = "14 days"
 function cargo-build { cargo build --locked @args }
 function cargo-install { cargo install --locked @args }
 Set-Alias cb cargo-build
 Set-Alias ci cargo-install
 ```
 
+### Publisher Hardening: Trusted Publishing Only Mode
+
+If you publish crates to crates.io, enable **Trusted Publishing Only** (`trustpub_only`)
+under crate Settings → Trusted Publishing.
+It disables static API token publishing entirely (eliminating the stolen-token takeover
+vector) and blocks `pull_request_target` and `workflow_run` workflows from exchanging
+OIDC tokens. See [`../guidelines/hardening-ci-cd.md`](../guidelines/hardening-ci-cd.md)
+for full publish-pipeline hardening.
+
 ## Setup: CI Runners
 
-### GitHub Actions
-
-```yaml
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Build (locked)
-        run: cargo build --locked
-
-      - name: Audit (RustSec)
-        run: |
-          cargo install --locked cargo-audit
-          cargo audit
-
-      - name: Deny check (policy)
-        run: |
-          cargo install --locked cargo-deny
-          cargo deny check
-
-      - name: OSV scan
-        run: |
-          curl -sSfL https://github.com/google/osv-scanner/releases/latest/download/osv-scanner_linux_amd64 -o osv-scanner
-          chmod +x osv-scanner
-          ./osv-scanner scan -L Cargo.lock
-```
-
-### GitLab CI
-
-```yaml
-build:
-  image: rust:latest
-  script:
-    - cargo build --locked
-    - cargo install --locked cargo-audit && cargo audit
-    - cargo install --locked cargo-deny && cargo deny check
-```
+CI runners do not source user shell init or shell aliases, and Cargo has no
+`CARGO_BUILD_LOCKED` env var, so pass `--locked` explicitly on every build/test step,
+set `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="14 days"` on Cargo `1.100+` jobs that
+resolve dependencies, and pin scanner versions rather than pulling unpinned `latest`
+binaries or floating `rust:latest` images.
+For the maintained GitHub Actions and GitLab CI workflows, see
+[`../guidelines/hardening-crates.md#ci-enforcement`](../guidelines/hardening-crates.md#ci-enforcement).
 
 ## `build.rs` Risk Mitigation
 
@@ -507,29 +601,33 @@ Security considerations:
 - Credentials for alternative registries go in `.cargo/credentials.toml`, not
   `.cargo/config.toml`, to keep secrets out of version control.
 
-## `cargo install` Vs Project Dependencies
+## `cargo install` vs. Project Dependencies
 
 These are different attack surfaces:
 
-- **Project dependencies** (`Cargo.toml` and `Cargo.lock`): pinned by the lockfile.
-  Pass `--locked` and the resolved tree does not change.
-- **`cargo install`**: by default, ignores the packaged `Cargo.lock` and re-resolves
-  from scratch. A malicious version published since the tool author last updated could be
-  pulled in. Always use `cargo install --locked`.
+- **Project dependencies** (`Cargo.toml` and `Cargo.lock`): pinned by the lockfile and
+  protected by `registry.global-min-publish-age` on Cargo `1.100+` during resolution.
+  Pass `--locked` (or `--frozen`) and the resolved tree does not change.
+- **`cargo install`**: Cargo `1.100+` changed `cargo install` to respect the crate’s
+  bundled `Cargo.lock` by default (older Cargo versions `< 1.100` ignored it and
+  re-resolved from scratch unless `--locked` was passed).
+  However, `cargo install` is still **excluded from `global-min-publish-age`**, so pin
+  exact tool versions (`cargo install --locked --version <ver> <tool>`) and continue
+  passing `--locked` for compatibility across toolchains.
 
 ## IOC Feeds
 
 ### Tier 1: Free, Machine-Readable
 
-| Feed | Coverage | How To Consume |
+| Feed | Coverage | How to Consume |
 | --- | --- | --- |
 | **RustSec Advisory DB** | Rust crates only; includes malware advisories | `cargo audit`; raw Git at `github.com/rustsec/advisory-db` |
 | **OSV.dev** | All ecosystems; `MAL-*` IDs for malicious packages | REST: `POST https://api.osv.dev/v1/query`; `osv-scanner scan -L Cargo.lock` |
 | **GHSA** | GitHub advisories; filter to crates.io ecosystem | `gh api graphql` for `securityAdvisories` |
 
-### Tier 2: Free Public Feeds With Attack-Specific Reporting
+### Tier 2: Free Public Feeds with Attack-Specific Reporting
 
-| Feed | Coverage | How To Consume |
+| Feed | Coverage | How to Consume |
 | --- | --- | --- |
 | **Rust Blog** | Official security advisories for crates.io incidents | RSS at `blog.rust-lang.org/feed.xml` |
 | **Socket.dev** | Per-package risk scoring; sandboxed execution | Web UI plus CLI |
@@ -546,12 +644,17 @@ These are different attack surfaces:
 
 ### Initial Setup (Every Workstation)
 
+- [ ] Confirm `cargo --version` is `1.100+` and set `global-min-publish-age = "14 days"`
+  in `~/.cargo/config.toml` (and/or export
+  `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="14 days"`).
 - [ ] Install `cargo-audit` and `cargo-deny` (`cargo install --locked`).
 - [ ] Create `deny.toml` in each project (`cargo deny init`).
-- [ ] Add shell aliases so `cargo build`, `cargo install`, and `cargo run` always pass
-  `--locked` (see “Shell Alias” above).
+- [ ] Add shell aliases so interactive `cargo build`, `cargo install`, and `cargo run`
+  pass `--locked` (and pass `--locked` explicitly in scripts and CI;
+  `CARGO_BUILD_LOCKED` does not exist).
 - [ ] Run `cargo audit` in each workspace; investigate any hits.
 - [ ] Optionally install `cargo-vet` or `cargo-crev` for human-review attestations.
+- [ ] If you publish crates, enable Trusted Publishing Only mode on crates.io.
 
 ### Per-Project (When Adding or Removing Dependencies)
 
@@ -571,7 +674,8 @@ These are different attack surfaces:
 - [ ] Grep `Cargo.lock` for the affected crate names.
 - [ ] If you have hits: revoke every credential reachable from any machine that compiled
   the crate. Rotate crates.io tokens, GitHub tokens, SSH keys, cloud credentials.
-- [ ] Remove the dependency, regenerate `Cargo.lock`, rebuild.
+- [ ] Remove the dependency, regenerate `Cargo.lock`, clean build and registry caches
+  (`cargo clean`), and rebuild.
 - [ ] Open an audit-log entry per
   [hardening-npm.md](../guidelines/hardening-npm.md#keeping-a-supply-chain-audit-log).
 
@@ -582,7 +686,7 @@ The threat landscape for crates.io changes on a months-to-quarters cadence.
 Maintain Part 2 (notable exploits) more aggressively than Parts 1 or 3.
 
 Procedures, citation rules, and suggested agent prompts are in
-[`self-update-instructions.md`](../self-update-instructions.md) -> “Updating Research
+[`self-update-instructions.md`](../self-update-instructions.md) → “Updating Research
 Docs”.
 
 * * *
@@ -612,6 +716,9 @@ Docs”.
 - [Socket: 5 Malicious Rust Crates Posed as Time Utilities to Exfiltrate .env Files](https://socket.dev/blog/5-malicious-rust-crates-posed-as-time-utilities-to-exfiltrate-env-files)
 - [The Hacker News: Five Malicious Rust Crates and AI Bot Exploit CI/CD Pipelines (2026-03-11)](https://thehackernews.com/2026/03/five-malicious-rust-crates-and-ai-bot.html)
 - [GHSA-G38R-8GMR-GHRF: mysten-metrics build.rs Malicious Code Execution](https://github.com/advisories/GHSA-G38R-8GMR-GHRF)
+- [The Hacker News: TrapDoor cross-ecosystem campaign (May 2026)](https://thehackernews.com/2026/05/trapdoor-supply-chain-attack-spreads.html)
+- [Phoenix Security: TrapDoor supply-chain AI poisoning across npm, PyPI, and crates.io (May 2026)](https://phoenix.security/trapdoor-supply-chain-ai-poisoning-npm-pypi-crates/)
+- [RustSec RUSTSEC-2026-0260: `arrayref@0.3.10` / `proc-macro1` compromise (Aug 2026)](https://rustsec.org/advisories/RUSTSEC-2026-0260.html)
 - [Rust Blog: Update to malicious crate notification policy (2026-02-13)](https://blog.rust-lang.org/2026/02/13/crates.io-malicious-crate-update/)
 
 ### Industry Reports
@@ -623,6 +730,9 @@ Docs”.
 ### Tools and Feeds
 
 - [RustSec Advisory Database](https://rustsec.org/)
+- [Rust 1.100.0 Release Notes (RFC 3923 `global-min-publish-age`, 2026-11-12)](https://github.com/rust-lang/rust/blob/master/RELEASES.md#version-11000-2026-11-12)
+- [Cargo Configuration Reference](https://doc.rust-lang.org/cargo/reference/config.html)
+- [crates.io Trusted Publishing Documentation](https://crates.io/docs/trusted-publishing)
 - [cargo-audit on crates.io](https://crates.io/crates/cargo-audit)
 - [cargo-deny on GitHub (Embark Studios)](https://github.com/EmbarkStudios/cargo-deny)
 - [cargo-vet on GitHub (Mozilla)](https://github.com/mozilla/cargo-vet)

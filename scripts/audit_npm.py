@@ -4,7 +4,7 @@
 # dependencies = []
 # ///
 #
-# audit-npm.py
+# audit_npm.py
 #
 # Audit installed npm packages against the OSV vulnerability database.
 #
@@ -16,8 +16,8 @@
 # Node.js so the audit tool does not ride on the same supply chain it audits.
 #
 # Run with one of:
-#     uv run scripts/audit-npm.py [args...]     # preferred: hermetic Python
-#     python3 scripts/audit-npm.py [args...]    # fallback: system Python
+#     uv run scripts/audit_npm.py [args...]     # preferred: hermetic Python
+#     python3 scripts/audit_npm.py [args...]    # fallback: system Python
 #
 # Zero third-party dependencies. PEP 723 inline metadata above declares this
 # explicitly; uv enforces it.
@@ -27,9 +27,9 @@
 #
 # Exit codes:
 #     0  no OSV-matched vulnerabilities found
-#     1  one or more ordinary CVE advisories found (no MAL-* IDs)
+#     1  one or more ordinary CVE advisories found (no MAL-* IDs or aliases)
 #     2  error (network failure, invalid arguments, missing target)
-#     3  one or more malicious-package advisories found (MAL-* ID)
+#     3  one or more malicious-package advisories found (MAL-* ID or alias)
 #
 # Exit 3 is reserved for the strictest signal: OSV's dedicated malicious-package
 # corpus matched something installed. CI jobs should typically fail-loud on 3 and
@@ -38,7 +38,9 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import os
 import subprocess
 import sys
 import time
@@ -55,6 +57,17 @@ FETCH_TIMEOUT_SECONDS = 30
 HTTP_RETRY_ATTEMPTS = 4         # initial try plus 3 retries
 HTTP_RETRY_INITIAL_DELAY = 1.0  # seconds; doubles per retry (1s, 2s, 4s)
 RETRYABLE_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+TRANSIENT_HTTP_ERRORS = (
+    urllib.error.URLError,
+    OSError,
+    http.client.HTTPException,
+    json.JSONDecodeError,
+    UnicodeDecodeError,
+)
+
+
+class OsvResponseError(Exception):
+    """Raised when an OSV API response violates expected schema or cardinality."""
 
 
 # ---------------------------------------------------------------------------
@@ -89,37 +102,103 @@ def resolve_global_node_modules() -> Path:
         text=True,
         check=True,
     )
-    return Path(result.stdout.strip())
+    raw_out = result.stdout.strip()
+    if not raw_out:
+        raise ValueError("`npm root -g` returned an empty path")
+    return Path(raw_out)
+
+
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError as err:
+        print(f"Warning: skipping inaccessible path {path}: {err}", file=sys.stderr)
+        return False
+
+
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError as err:
+        print(f"Warning: skipping inaccessible path {path}: {err}", file=sys.stderr)
+        return False
 
 
 def walk_node_modules(root: Path) -> list[Package]:
     """
-    Walk a node_modules tree breadth-first and collect (name, version) from
-    every package.json. Handles scoped packages and nested node_modules.
-    Malformed package.json files are silently skipped.
+    Walk a node_modules tree and collect (name, version) from every
+    package.json. Handles scoped packages, nested node_modules, unhoisted
+    pnpm virtual store entries (node_modules/.pnpm/<entry>/node_modules/),
+    and circular symlinks. Malformed package.json files are silently skipped.
     """
     found: list[Package] = []
+    visited: set[tuple[int, int]] = set()
     stack: list[Path] = [root]
+
+    def mark_visited(path: Path) -> bool:
+        try:
+            st = os.stat(path)
+        except OSError as err:
+            print(f"Warning: skipping inaccessible path {path}: {err}", file=sys.stderr)
+            return False
+        key = (st.st_dev, st.st_ino)
+        if key in visited:
+            return False
+        visited.add(key)
+        return True
+
+    if not mark_visited(root):
+        return found
+
     while stack:
         directory = stack.pop()
         try:
-            entries = list(directory.iterdir())
-        except OSError:
+            entries = sorted(directory.iterdir())
+        except OSError as err:
+            print(f"Warning: skipping inaccessible directory {directory}: {err}", file=sys.stderr)
             continue
         for entry in entries:
-            if not entry.is_dir():
+            if not _safe_is_dir(entry):
+                continue
+            # pnpm virtual store: recurse into .pnpm/<entry>/node_modules/
+            # (and .pnpm/node_modules/ if present) so unhoisted transitive
+            # dependencies are scanned.
+            if entry.name == ".pnpm":
+                if not mark_visited(entry):
+                    continue
+                try:
+                    pnpm_entries = sorted(entry.iterdir())
+                except OSError as err:
+                    print(
+                        f"Warning: skipping inaccessible directory {entry}: {err}",
+                        file=sys.stderr,
+                    )
+                    continue
+                for pnpm_entry in pnpm_entries:
+                    if not _safe_is_dir(pnpm_entry):
+                        continue
+                    if pnpm_entry.name == "node_modules":
+                        if mark_visited(pnpm_entry):
+                            stack.append(pnpm_entry)
+                        continue
+                    pnpm_nm = pnpm_entry / "node_modules"
+                    if _safe_is_dir(pnpm_nm) and mark_visited(pnpm_nm):
+                        stack.append(pnpm_nm)
                 continue
             # Scoped namespace directory: recurse one level to find packages.
             if entry.name.startswith("@"):
-                stack.append(entry)
+                if mark_visited(entry):
+                    stack.append(entry)
+                continue
+            if not mark_visited(entry):
                 continue
             pkg_json = entry / "package.json"
-            if pkg_json.is_file():
+            if _safe_is_file(pkg_json):
                 pkg = read_package_json(pkg_json)
                 if pkg is not None:
                     found.append(Package(pkg["name"], pkg["version"], str(entry)))
             nested = entry / "node_modules"
-            if nested.is_dir():
+            if _safe_is_dir(nested) and mark_visited(nested):
                 stack.append(nested)
     return found
 
@@ -128,7 +207,9 @@ def read_package_json(path: Path) -> dict[str, str] | None:
     """Return {name, version} if both fields are non-empty strings, else None."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
         return None
     name = data.get("name")
     version = data.get("version")
@@ -145,9 +226,13 @@ def parse_package_specs(specs: list[str]) -> list[Package]:
     out: list[Package] = []
     for spec in specs:
         at = spec.rfind("@")
-        if at <= 0:
+        if at <= 0 or at == len(spec) - 1:
             raise ValueError(f"Invalid package spec (expected pkg@ver): {spec}")
-        out.append(Package(spec[:at], spec[at + 1:]))
+        name = spec[:at]
+        version = spec[at + 1:]
+        if not name.strip() or not version.strip():
+            raise ValueError(f"Invalid package spec (expected pkg@ver): {spec}")
+        out.append(Package(name, version))
     return out
 
 
@@ -170,7 +255,8 @@ def dedupe_packages(packages: list[Package]) -> list[Package]:
 def _request_with_retry(request: urllib.request.Request) -> dict[str, Any]:
     """
     Issue an HTTP request with bounded exponential backoff on transient failures.
-    Retries on 408/429/5xx HTTP statuses and on URLError. Other 4xx are returned
+    Retries on 408/429/5xx HTTP statuses and on URLError, TimeoutError,
+    HTTPException, or truncated JSON responses. Other 4xx are returned
     immediately by raising.
     """
     delay = HTTP_RETRY_INITIAL_DELAY
@@ -183,7 +269,7 @@ def _request_with_retry(request: urllib.request.Request) -> dict[str, Any]:
             last_err = err
             if err.code not in RETRYABLE_HTTP_STATUSES:
                 raise
-        except urllib.error.URLError as err:
+        except TRANSIENT_HTTP_ERRORS as err:
             last_err = err
         if attempt < HTTP_RETRY_ATTEMPTS - 1:
             time.sleep(delay)
@@ -229,8 +315,44 @@ def batch_query_osv(packages: list[Package]) -> list[list[str]]:
             ]
         }
         data = http_post_json(OSV_BATCH_URL, body)
-        for result in data.get("results", []):
-            ids_by_query.append([v["id"] for v in result.get("vulns", [])])
+        if not isinstance(data, dict):
+            raise OsvResponseError("OSV /querybatch response is not a JSON object")
+        if data.get("next_page_token"):
+            raise OsvResponseError(
+                "OSV /querybatch returned an unsupported top-level next_page_token"
+            )
+        results = data.get("results")
+        if not isinstance(results, list):
+            raise OsvResponseError("OSV /querybatch response missing 'results' list")
+        if len(results) != len(chunk):
+            raise OsvResponseError(
+                f"OSV /querybatch returned {len(results)} result(s) for {len(chunk)} query(ies)"
+            )
+        for idx, result in enumerate(results):
+            if not isinstance(result, dict):
+                raise OsvResponseError(
+                    f"OSV /querybatch result[{idx}] is not a JSON object"
+                )
+            if result.get("next_page_token"):
+                raise OsvResponseError(
+                    f"OSV /querybatch result[{idx}] returned unsupported next_page_token"
+                )
+            vulns = result.get("vulns")
+            if vulns is None:
+                ids_by_query.append([])
+                continue
+            if not isinstance(vulns, list):
+                raise OsvResponseError(
+                    f"OSV /querybatch result[{idx}].vulns is not a list"
+                )
+            entry_ids: list[str] = []
+            for v in vulns:
+                if not isinstance(v, dict) or not isinstance(v.get("id"), str) or not v["id"]:
+                    raise OsvResponseError(
+                        f"OSV /querybatch result[{idx}] contains malformed vuln entry"
+                    )
+                entry_ids.append(v["id"])
+            ids_by_query.append(entry_ids)
     return ids_by_query
 
 
@@ -239,8 +361,15 @@ def fetch_vuln_details(ids: list[str]) -> dict[str, dict[str, Any]]:
     details: dict[str, dict[str, Any]] = {}
     for vid in ids:
         try:
-            details[vid] = http_get_json(f"{OSV_VULN_URL}/{vid}")
-        except (urllib.error.URLError, json.JSONDecodeError) as err:
+            detail = http_get_json(f"{OSV_VULN_URL}/{vid}")
+            if not isinstance(detail, dict):
+                details[vid] = {
+                    "id": vid,
+                    "error": "OSV /vulns response is not a JSON object",
+                }
+            else:
+                details[vid] = detail
+        except TRANSIENT_HTTP_ERRORS as err:
             details[vid] = {"id": vid, "error": str(err)}
     return details
 
@@ -252,18 +381,22 @@ def fetch_vuln_details(ids: list[str]) -> dict[str, dict[str, Any]]:
 def is_malicious(vuln: dict[str, Any]) -> bool:
     """
     Return True only for advisories from OSV's dedicated malicious-package
-    corpus (IDs prefixed `MAL-`).
+    corpus: primary IDs prefixed `MAL-`, or advisories (such as `GHSA-*`)
+    carrying a `MAL-*` entry in `aliases`.
 
     Pitfall: do not broaden this to a summary-text check ('malicious' substring
     or similar). CVE summaries legitimately describe malicious actors as part
     of the threat model (e.g. "denial of service via a malicious FTP server"
     or "Malicious WebSocket length overflow"), and matching on those produces
-    high-confidence-looking false positives. If a malicious-package advisory
-    is filed under a non-MAL ID (rare — usually a GHSA cross-reference), it
-    will still be reported as a normal vulnerability hit but without the
-    elevated "[MALICIOUS]" tag.
+    high-confidence-looking false positives.
     """
-    return vuln.get("id", "").startswith("MAL-")
+    vid = vuln.get("id")
+    if isinstance(vid, str) and vid.startswith("MAL-"):
+        return True
+    aliases = vuln.get("aliases")
+    if isinstance(aliases, list):
+        return any(isinstance(a, str) and a.startswith("MAL-") for a in aliases)
+    return False
 
 
 def advisory_affects_version(vuln: dict[str, Any], name: str, version: str) -> bool:
@@ -273,30 +406,38 @@ def advisory_affects_version(vuln: dict[str, Any], name: str, version: str) -> b
     Why this exists: OSV's /v1/querybatch endpoint can over-match when an
     advisory has both an explicit `versions` list and a permissive `ranges`
     SEMVER (e.g. {events: [{introduced: 0}]} with no `fixed` event). The
-    `versions` list, when present, is the canonical narrow set of affected
-    versions and should take precedence.
+    `versions` list, when non-empty on an `affected` entry, is the canonical
+    narrow set of affected versions for that entry.
 
-    Returns True when:
-      - No matching affected-package entry has an explicit `versions` list
-        (trust OSV's batch match), OR
-      - A `versions` list IS present and the queried version is in it.
+    Evaluated per `affected` entry for (name, "npm"):
+      - If no matching `affected` entry exists, trust OSV's batch match.
+      - An entry with a non-empty `versions` list matches iff `version` is in it.
+      - An entry with no `versions` list (or an empty `"versions": []`) is
+        range-based, so trust OSV's batch match rather than suppressing it.
 
-    Returns False only when an explicit `versions` list exists and the
-    queried version is not in it.
+    Returns False only when every matching `affected` entry has a non-empty
+    explicit `versions` list and none contains `version`.
     """
-    has_versions_list = False
-    for affected in vuln.get("affected", []):
-        pkg = affected.get("package") or {}
-        if pkg.get("name") != name or pkg.get("ecosystem") != "npm":
-            continue
+    affected_list = vuln.get("affected") or []
+    if not isinstance(affected_list, list):
+        return True
+    matching_entries = [
+        affected
+        for affected in affected_list
+        if isinstance(affected, dict)
+        and (affected.get("package") or {}).get("name") == name
+        and (affected.get("package") or {}).get("ecosystem") == "npm"
+    ]
+    if not matching_entries:
+        return True
+    for affected in matching_entries:
         versions = affected.get("versions")
-        if versions is None:
-            continue
-        has_versions_list = True
-        if version in versions:
+        if isinstance(versions, list) and len(versions) > 0:
+            if version in versions:
+                return True
+        else:
             return True
-    # If no affected entry had an explicit versions list, trust the batch match.
-    return not has_versions_list
+    return False
 
 
 def severity_of(vuln: dict[str, Any]) -> str:
@@ -325,10 +466,16 @@ def format_text_report(hits: list[Hit], scanned: int, target: str) -> str:
         marker = "MALICIOUS" if any(is_malicious(v) for v in hit.vulns) else "advisory"
         lines.append(f"[{marker}] {hit.name}@{hit.version}")
         for v in hit.vulns:
+            if "error" in v:
+                lines.append(
+                    f"    - {v.get('id')}: (detail fetch failed: {v['error']}; "
+                    "aliases/MAL-* status unverified)"
+                )
+                continue
             lines.append(f"    - {v.get('id')}: {v.get('summary') or '(no summary)'}")
             lines.append(f"      severity: {severity_of(v)}")
             refs = v.get("references") or []
-            if refs and refs[0].get("url"):
+            if refs and isinstance(refs[0], dict) and refs[0].get("url"):
                 lines.append(f"      ref: {refs[0]['url']}")
         lines.append("")
     return "\n".join(lines)
@@ -340,17 +487,17 @@ def format_text_report(hits: list[Hit], scanned: int, target: str) -> str:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="audit-npm.py",
+        prog="audit_npm.py",
         description=(
             "Audit installed npm packages against the OSV vulnerability database. "
             "Default target is the global node_modules ($(npm root -g))."
         ),
         epilog=(
             "Examples:\n"
-            "  uv run scripts/audit-npm.py\n"
-            "  uv run scripts/audit-npm.py --node-modules ./node_modules\n"
-            "  uv run scripts/audit-npm.py --packages chalk@5.6.1 debug@4.4.2\n"
-            "  uv run scripts/audit-npm.py --json > audit.json\n\n"
+            "  uv run scripts/audit_npm.py\n"
+            "  uv run scripts/audit_npm.py --node-modules ./node_modules\n"
+            "  uv run scripts/audit_npm.py --packages chalk@5.6.1 debug@4.4.2\n"
+            "  uv run scripts/audit_npm.py --json > audit.json\n\n"
             "Exit codes: 0 clean, 1 CVE hits, 2 error, 3 malicious-package hits."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -396,12 +543,12 @@ def main(argv: list[str]) -> int:
                 if args.node_modules
                 else resolve_global_node_modules()
             )
-            if not root.is_dir():
+            if not _safe_is_dir(root):
                 print(f"node_modules not found: {root}", file=sys.stderr)
                 return 2
             packages = walk_node_modules(root)
             target_description = str(root)
-    except (ValueError, subprocess.CalledProcessError, FileNotFoundError) as err:
+    except (ValueError, subprocess.CalledProcessError, FileNotFoundError, OSError) as err:
         print(f"Input error: {err}", file=sys.stderr)
         return 2
 
@@ -415,7 +562,7 @@ def main(argv: list[str]) -> int:
 
     try:
         ids_by_query = batch_query_osv(packages)
-    except (urllib.error.URLError, json.JSONDecodeError) as err:
+    except (*TRANSIENT_HTTP_ERRORS, OsvResponseError) as err:
         print(f"OSV /querybatch failed: {err}", file=sys.stderr)
         return 2
 
@@ -435,9 +582,17 @@ def main(argv: list[str]) -> int:
                 file=sys.stderr,
             )
         details = fetch_vuln_details(all_ids)
+        failed_details = [vid for vid, d in details.items() if "error" in d]
+        if failed_details:
+            print(
+                f"WARNING: failed to fetch full OSV details for {len(failed_details)} "
+                f"advisory(ies) ({', '.join(failed_details)}); MAL-* alias classification "
+                "may be incomplete.",
+                file=sys.stderr,
+            )
 
     hits: list[Hit] = []
-    for pkg, ids in zip(packages, ids_by_query):
+    for pkg, ids in zip(packages, ids_by_query, strict=True):
         if not ids:
             continue
         kept_vulns: list[dict[str, Any]] = []
