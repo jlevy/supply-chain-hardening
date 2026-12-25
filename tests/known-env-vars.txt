@@ -1,9 +1,10 @@
 # Allow-list of package-manager-specific environment variables that appear
 # in this repo's documentation. tests/validate-docs.py greps the markdown
-# under guidelines/, research/, AGENTS.md, SUPPLY-CHAIN-SECURITY.md, and
-# README.md for tokens matching the package-manager env-var conventions
-# (NPM_CONFIG_*, PIP_*, UV_*, CARGO_*, GO* with specific names) and flags
-# anything not in this list.
+# under guidelines/, research/, AGENTS.md, SUPPLY-CHAIN-SECURITY.md,
+# README.md, self-update-instructions.md, and compromised-packages.md for
+# tokens matching the package-manager env-var conventions (NPM_CONFIG_*,
+# PNPM_CONFIG_*, PIP_*, UV_*, CARGO_*, BUNDLE_*, and specific GO* names)
+# and flags anything not in this list.
 #
 # Update when a new env var is genuinely introduced. Leave a comment on
 # the row noting the package-manager version that introduced it so the
@@ -14,6 +15,7 @@ NPM_CONFIG_BEFORE                      # npm + pnpm 10.x; absolute ISO 8601 date
 NPM_CONFIG_MIN_RELEASE_AGE             # npm 11.10+; days (integer)
 NPM_CONFIG_MINIMUM_RELEASE_AGE         # pnpm 10.16-10.x; minutes (integer)
 NPM_CONFIG_IGNORE_SCRIPTS              # npm + pnpm 10.x; disables lifecycle scripts
+NPM_CONFIG_STRICT_ALLOW_SCRIPTS        # npm 12+; fail on unapproved lifecycle scripts
 NPM_CONFIG_FROZEN_LOCKFILE             # pnpm 10.x; refuse mutating installs
 NPM_CONFIG_STRICT_DEP_BUILDS           # pnpm 10.16-10.x; fail on unreviewed build scripts
 # pnpm 11 (2026-04-28) no longer reads npm_config_*; the env prefix is PNPM_CONFIG_*,
@@ -24,17 +26,28 @@ PNPM_CONFIG_MINIMUM_RELEASE_AGE        # pnpm 11+; minutes (integer); YAML key m
 PIP_ONLY_BINARY                        # pip; --only-binary equivalent
 PIP_UPLOADED_PRIOR_TO                  # pip 26.1+; ISO 8601 duration or absolute timestamp
 PIP_CONFIG_FILE                        # pip; overrides config-file lookup
+PIP_CONSTRAINT                         # pip; --constraint equivalent (pip 26.2+ excludes isolated PEP 517 builds)
+PIP_BUILD_CONSTRAINT                   # pip 26.2+; --build-constraint for isolated PEP 517 build environments
 PIP_EXTRA_INDEX_URL                    # pip; DANGEROUS for private packages (dep confusion)
-UV_EXCLUDE_NEWER                       # uv; friendly durations ("14 days") need uv >= 0.9
+UV_EXCLUDE_NEWER                       # uv; friendly durations ("14 days") need uv >= 0.9.17
 UV_EXCLUDE_NEWER_PACKAGE               # uv; per-package cool-off override; `<pkg>=false` exempts one package
-UV_NO_BUILD                            # uv; equivalent of --no-build (refuses sdists)
-UV_NO_BUILD_PACKAGE                    # uv; deny-list sdist builds for specific packages
+UV_NO_BUILD                            # uv; equivalent of --no-build (refuses sdists); uv pip honors starting in uv 0.14.0 (ignored in < 0.14.0)
+UV_NO_BUILD_PACKAGE                    # uv; deny-list sdist builds for specific packages; uv pip honors starting in uv 0.14.0 (ignored in < 0.14.0)
 UV_NO_BINARY                           # uv; equivalent of --no-binary (forces source builds)
+UV_NO_BINARY_PACKAGE                   # uv; force source builds for specific packages
+UV_CONFIG_FILE                         # uv; overrides uv.toml config-file lookup
 
 # --- Rust / Cargo ---
-CARGO_BUILD_LOCKED                     # Cargo; equivalent of --locked for cargo build
+CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE  # Cargo 1.100+ (RFC 3923); minimum publish age (e.g. "14 days")
+CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE  # Cargo 1.100+; set to `allow` for a single-command override
+CARGO_REGISTRY_TOKEN                   # Cargo; crates.io publish/auth token (sensitive credential)
 CARGO_AUDIT_VERSION                    # CI-only convention used in this repo's examples
 CARGO_DENY_VERSION                     # CI-only convention used in this repo's examples
+CARGO_VET_VERSION                      # CI-only convention used in this repo's examples
+
+# --- Ruby / Bundler ---
+BUNDLE_COOLDOWN                        # Bundler 4.0.13+ / RubyGems 4.1.0+; cool-off in days
+BUNDLE_FROZEN                          # Bundler 4+; replaces removed `bundle install --frozen`
 
 # --- PyPI CI-only conventions ---
 PIP_AUDIT_VERSION                      # CI-only convention used in this repo's examples
@@ -44,6 +57,9 @@ UV_VERSION                             # CI-only convention used in this repo's 
 UV_ONLY_BINARY                         # NOT a real uv env var; docs reference it to
                                        # warn readers that the equivalent is UV_NO_BUILD
                                        # (env) or only-binary in [tool.uv.pip] config.
+CARGO_BUILD_LOCKED                     # NOT supported by Cargo; Cargo has no `build.locked`
+                                       # config key so CARGO_BUILD_LOCKED=true is silently
+                                       # ignored. Pass `--locked` or `--frozen` instead.
 
 # --- Go ---
 GOPROXY                                # Go module proxy

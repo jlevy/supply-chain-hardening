@@ -4,9 +4,17 @@ on:
   pull_request:
     paths:
       - '**.md'
+      - '.cursorrules'
+      - '.clinerules'
+      - '.windsurfrules'
+      - '.cursor/rules/**'
+      - '.agents/**'
+      - '.claude/**'
+      - '.codex/**'
       - 'tests/known-env-vars.txt'
       - 'tests/validate-docs.py'
       - 'tests/test_audit_workspace.py'
+      - 'tests/test_audit_npm.py'
       - 'scripts/*.py'
       - '.github/workflows/doc-lint.yml'
   push:
@@ -18,19 +26,29 @@ permissions:
 jobs:
   validate-env-vars:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
       - name: Validate env-var names against allow-list
         run: python3 tests/validate-docs.py
+      - name: Guard against hidden Unicode in agent instructions
+        run: python3 scripts/audit_workspace.py --only unicode .
   test-audit-scripts:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
       - name: Behavioural tests for audit_workspace.py
         run: python3 tests/test_audit_workspace.py
+      - name: Behavioural tests for audit_npm.py
+        run: python3 tests/test_audit_npm.py
